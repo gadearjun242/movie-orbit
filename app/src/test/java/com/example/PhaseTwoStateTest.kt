@@ -1,0 +1,118 @@
+package com.example
+
+import com.example.data.MovieFilterEngine
+import com.example.model.CastMember
+import com.example.model.Movie
+import com.example.model.MovieAvailability
+import com.example.model.MovieSortOption
+import com.example.model.PersonalChannelInfo
+import com.example.model.PersonalChannelState
+import com.example.model.SearchFilterState
+import com.example.model.UserPreferences
+import com.example.model.UserProfile
+import com.example.ui.navigation.MovieOrbitRoutes
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PhaseTwoStateTest {
+
+  private fun testFixtureMovies(): List<Movie> = listOf(
+    Movie(
+      id = "m1",
+      title = "Orbital Horizon",
+      synopsis = "Deep space exploration.",
+      releaseYear = 2025,
+      releaseDateDisplay = "2025-02-14",
+      runtimeMinutes = 132,
+      genres = listOf("Sci-Fi", "Drama"),
+      language = "English",
+      ageRating = "PG-13",
+      ratingOutOfFive = 4.6,
+      availability = MovieAvailability.AVAILABLE_IN_CHANNEL,
+      cast = listOf(CastMember("c1", "A. Rivera", "Capt. Voss", "Lead")),
+    ),
+    Movie(
+      id = "m2",
+      title = "Harbor Lights",
+      synopsis = "Coastal drama.",
+      releaseYear = 2022,
+      releaseDateDisplay = "2022-09-01",
+      runtimeMinutes = 104,
+      genres = listOf("Drama"),
+      language = "Japanese",
+      ageRating = "PG",
+      ratingOutOfFive = 4.9,
+      availability = MovieAvailability.CATALOGUE_ONLY,
+    ),
+    Movie(
+      id = "m3",
+      title = "Neon Run",
+      synopsis = "Night pursuit.",
+      releaseYear = 2024,
+      releaseDateDisplay = "2024-06-11",
+      runtimeMinutes = 118,
+      genres = listOf("Action", "Thriller"),
+      language = "English",
+      ageRating = "15",
+      ratingOutOfFive = 3.8,
+      availability = MovieAvailability.AVAILABLE_IN_CHANNEL,
+    ),
+  )
+
+  @Test
+  fun strictEmptyDefaultStatesHoldForFirstLaunch() {
+    val defaultChannel = PersonalChannelInfo()
+    val defaultProfile = UserProfile(displayName = "Guest Viewer", username = "Not connected")
+    val defaultPrefs = UserPreferences()
+    val emptyCatalogueResults = MovieFilterEngine.filterMovies(emptyList(), SearchFilterState())
+
+    assertEquals(PersonalChannelState.NOT_CREATED, defaultChannel.state)
+    assertFalse(defaultProfile.isSignedIn)
+    assertTrue(defaultPrefs.favoriteGenres.isEmpty())
+    assertTrue(defaultPrefs.preferredLanguages.isEmpty())
+    assertFalse(defaultPrefs.analyticsConsent)
+    assertTrue(emptyCatalogueResults.isEmpty())
+  }
+
+  @Test
+  fun filterEngineAppliesQueryGenreYearRatingAvailabilityAndSort() {
+    val fixtures = testFixtureMovies()
+
+    // Query matches cast member
+    val castMatches = MovieFilterEngine.filterMovies(fixtures, SearchFilterState(query = "Rivera"))
+    assertEquals(listOf("m1"), castMatches.map { it.id })
+
+    // 2020-2023 range filter
+    val rangeMatches = MovieFilterEngine.filterMovies(fixtures, SearchFilterState(releaseYearFilter = "2020–2023"))
+    assertEquals(listOf("m2"), rangeMatches.map { it.id })
+
+    // Available only + min rating 4.0
+    val playableHighRated = MovieFilterEngine.filterMovies(
+      fixtures,
+      SearchFilterState(minRating = 4.0, availableOnly = true),
+    )
+    assertEquals(listOf("m1"), playableHighRated.map { it.id })
+
+    // Sort by TOP_RATED
+    val topRated = MovieFilterEngine.filterMovies(fixtures, SearchFilterState(sortBy = MovieSortOption.TOP_RATED))
+    assertEquals(listOf("m2", "m1", "m3"), topRated.map { it.id })
+
+    // Sort by LATEST
+    val latest = MovieFilterEngine.filterMovies(fixtures, SearchFilterState(sortBy = MovieSortOption.LATEST))
+    assertEquals(listOf("m1", "m3", "m2"), latest.map { it.id })
+  }
+
+  @Test
+  fun navigationRoutesCoverFiveTopTabsAndEncodeIdsSafely() {
+    assertEquals(5, MovieOrbitRoutes.topLevelTabRoutes.size)
+    assertTrue(MovieOrbitRoutes.topLevelTabRoutes.contains(MovieOrbitRoutes.HOME))
+    assertTrue(MovieOrbitRoutes.topLevelTabRoutes.contains(MovieOrbitRoutes.MOVIES))
+    assertTrue(MovieOrbitRoutes.topLevelTabRoutes.contains(MovieOrbitRoutes.SEARCH))
+    assertTrue(MovieOrbitRoutes.topLevelTabRoutes.contains(MovieOrbitRoutes.FAVORITES))
+    assertTrue(MovieOrbitRoutes.topLevelTabRoutes.contains(MovieOrbitRoutes.PROFILE))
+    assertEquals("movie_details/movie%2042", MovieOrbitRoutes.movieDetails("movie 42"))
+    assertEquals("movie_player/movie_42", MovieOrbitRoutes.moviePlayer("movie_42"))
+  }
+}

@@ -1,0 +1,485 @@
+package com.example.ui
+
+import android.net.Uri
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.ui.components.BottomNavTab
+import com.example.ui.components.MovieOrbitBottomBar
+import com.example.ui.navigation.MovieOrbitRoutes
+import com.example.ui.screens.auth.PersonalChannelSetupScreen
+import com.example.ui.screens.auth.SetupCompleteScreen
+import com.example.ui.screens.auth.TelegramConnectedScreen
+import com.example.ui.screens.auth.TelegramSignInScreen
+import com.example.ui.screens.details.MovieDetailsScreen
+import com.example.ui.screens.discovery.HomeScreen
+import com.example.ui.screens.discovery.MoviesBrowseScreen
+import com.example.ui.screens.discovery.SearchFiltersScreen
+import com.example.ui.screens.discovery.SearchResultsScreen
+import com.example.ui.screens.discovery.SearchScreen
+import com.example.ui.screens.library.FavoritesScreen
+import com.example.ui.screens.library.MyPreferencesScreen
+import com.example.ui.screens.library.ProfileScreen
+import com.example.ui.screens.library.WatchHistoryScreen
+import com.example.ui.screens.onboarding.OnboardingStepOneScreen
+import com.example.ui.screens.onboarding.OnboardingStepThreeScreen
+import com.example.ui.screens.onboarding.OnboardingStepTwoScreen
+import com.example.ui.screens.onboarding.SplashScreen
+import com.example.ui.screens.player.MoviePlayerScreen
+import com.example.ui.screens.settings.AboutMovieOrbitScreen
+import com.example.ui.screens.settings.HelpSupportScreen
+import com.example.ui.screens.settings.NotificationsScreen
+import com.example.ui.screens.settings.SettingsScreen
+import com.example.ui.screens.settings.TelegramAccountScreen
+import com.example.ui.theme.MoBackground
+import com.example.ui.theme.MoOrangePrimary
+import com.example.ui.theme.MoSurfaceRaised
+import com.example.ui.theme.MoTextPrimary
+import kotlinx.coroutines.launch
+
+@Composable
+fun MovieOrbitApp(
+  viewModel: MovieOrbitViewModel,
+  pendingDeepLinkUri: Uri? = null,
+  onDeepLinkConsumed: () -> Unit = {},
+) {
+  val navController = rememberNavController()
+  val backStackEntry by navController.currentBackStackEntryAsState()
+  val currentRoute = backStackEntry?.destination?.route
+  val snackbarHostState = remember { SnackbarHostState() }
+  val scope = rememberCoroutineScope()
+
+  val movies by viewModel.movies.collectAsStateWithLifecycle()
+  val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+  val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
+  val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+  val hasUnreadNotifications by viewModel.hasUnreadNotifications.collectAsStateWithLifecycle()
+  val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+  val personalChannel by viewModel.personalChannel.collectAsStateWithLifecycle()
+  val backendStatus by viewModel.backendStatus.collectAsStateWithLifecycle()
+  val userPreferences by viewModel.userPreferences.collectAsStateWithLifecycle()
+  val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+  val telegramAuthState by viewModel.telegramAuthState.collectAsStateWithLifecycle()
+  val searchFilterState by viewModel.searchFilterState.collectAsStateWithLifecycle()
+  val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+  val isHomeLoading by viewModel.isHomeLoading.collectAsStateWithLifecycle()
+  val isOffline by viewModel.isOffline.collectAsStateWithLifecycle()
+
+  LaunchedEffect(viewModel) {
+    viewModel.snackbarMessages.collect { msg ->
+      snackbarHostState.showSnackbar(msg)
+    }
+  }
+
+  LaunchedEffect(pendingDeepLinkUri) {
+    val uri = pendingDeepLinkUri ?: return@LaunchedEffect
+    val host = uri.host.orEmpty()
+    val segments = uri.pathSegments
+    when (host) {
+      "movie" -> {
+        val id = segments.firstOrNull()?.takeIf { it.isNotBlank() && it.length <= 64 }
+        if (id != null) {
+          navController.navigate(MovieOrbitRoutes.movieDetails(id))
+        }
+      }
+      "notifications" -> navController.navigate(MovieOrbitRoutes.NOTIFICATIONS)
+      "telegram" -> navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT)
+      "history", "downloads" -> navController.navigate(MovieOrbitRoutes.WATCH_HISTORY)
+      "home" -> navController.navigate(MovieOrbitRoutes.HOME)
+    }
+    onDeepLinkConsumed()
+  }
+
+  val showBottomBar = currentRoute in MovieOrbitRoutes.topLevelTabRoutes
+  val selectedTab = when (currentRoute) {
+    MovieOrbitRoutes.MOVIES -> BottomNavTab.MOVIES
+    MovieOrbitRoutes.SEARCH -> BottomNavTab.SEARCH
+    MovieOrbitRoutes.FAVORITES -> BottomNavTab.FAVORITES
+    MovieOrbitRoutes.PROFILE -> BottomNavTab.PROFILE
+    else -> BottomNavTab.HOME
+  }
+
+  fun navigateTopTab(tab: BottomNavTab) {
+    val target = when (tab) {
+      BottomNavTab.HOME -> MovieOrbitRoutes.HOME
+      BottomNavTab.MOVIES -> MovieOrbitRoutes.MOVIES
+      BottomNavTab.SEARCH -> MovieOrbitRoutes.SEARCH
+      BottomNavTab.FAVORITES -> MovieOrbitRoutes.FAVORITES
+      BottomNavTab.PROFILE -> MovieOrbitRoutes.PROFILE
+    }
+    if (currentRoute == target) return
+    navController.navigate(target) {
+      popUpTo(MovieOrbitRoutes.HOME) { saveState = true }
+      launchSingleTop = true
+      restoreState = true
+    }
+  }
+
+  Scaffold(
+    containerColor = MoBackground,
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    snackbarHost = {
+      SnackbarHost(hostState = snackbarHostState) { data ->
+        Snackbar(
+          snackbarData = data,
+          containerColor = MoSurfaceRaised,
+          contentColor = MoTextPrimary,
+          actionColor = MoOrangePrimary,
+        )
+      }
+    },
+    bottomBar = {
+      if (showBottomBar) {
+        MovieOrbitBottomBar(
+          selectedTab = selectedTab,
+          onTabSelected = ::navigateTopTab,
+        )
+      }
+    },
+  ) { innerPadding ->
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding),
+    ) {
+      NavHost(
+        navController = navController,
+        startDestination = MovieOrbitRoutes.SPLASH,
+      ) {
+        composable(MovieOrbitRoutes.SPLASH) {
+          SplashScreen(
+            onFinished = {
+              scope.launch {
+                val target = viewModel.resolveStartRouteAfterSplash()
+                navController.navigate(target) {
+                  popUpTo(MovieOrbitRoutes.SPLASH) { inclusive = true }
+                }
+              }
+            }
+          )
+        }
+
+        composable(MovieOrbitRoutes.ONBOARDING_1) {
+          OnboardingStepOneScreen(
+            onNext = { navController.navigate(MovieOrbitRoutes.ONBOARDING_2) },
+            onSkip = {
+              viewModel.completeOnboarding()
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
+            },
+          )
+        }
+
+        composable(MovieOrbitRoutes.ONBOARDING_2) {
+          OnboardingStepTwoScreen(
+            onNext = { navController.navigate(MovieOrbitRoutes.ONBOARDING_3) },
+            onSkip = {
+              viewModel.completeOnboarding()
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
+            },
+          )
+        }
+
+        composable(MovieOrbitRoutes.ONBOARDING_3) {
+          OnboardingStepThreeScreen(
+            onContinueWithTelegram = {
+              viewModel.completeOnboarding()
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
+            },
+          )
+        }
+
+        composable(MovieOrbitRoutes.TELEGRAM_SIGN_IN) {
+          TelegramSignInScreen(
+            authState = telegramAuthState,
+            backendStatus = backendStatus,
+            onBackClick = {
+              if (!navController.popBackStack()) {
+                navController.navigate(MovieOrbitRoutes.ONBOARDING_3)
+              }
+            },
+            onStartTelegramSignIn = { viewModel.startTelegramSignIn() },
+            onSkipToBrowse = {
+              viewModel.skipSetupToBrowse()
+              navController.navigate(MovieOrbitRoutes.HOME) {
+                popUpTo(0) { inclusive = true }
+              }
+            },
+            onOpenPrivacy = { navController.navigate(MovieOrbitRoutes.ABOUT_MOVIEORBIT) },
+            onOpenTerms = { navController.navigate(MovieOrbitRoutes.ABOUT_MOVIEORBIT) },
+          )
+        }
+
+        composable(MovieOrbitRoutes.TELEGRAM_CONNECTED) {
+          TelegramConnectedScreen(
+            profile = userProfile,
+            onContinue = { navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) },
+            onSignOut = {
+              viewModel.signOut()
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN) {
+                popUpTo(MovieOrbitRoutes.TELEGRAM_CONNECTED) { inclusive = true }
+              }
+            },
+          )
+        }
+
+        composable(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) {
+          PersonalChannelSetupScreen(
+            channelInfo = personalChannel,
+            backendStatus = backendStatus,
+            onBackClick = { navController.popBackStack() },
+            onCreatePersonalChannel = { consentAccepted ->
+              viewModel.requestPersonalChannelCreation(consentAccepted)
+            },
+            onContinueLater = {
+              viewModel.skipSetupToBrowse()
+              navController.navigate(MovieOrbitRoutes.SETUP_COMPLETE)
+            },
+          )
+        }
+
+        composable(MovieOrbitRoutes.SETUP_COMPLETE) {
+          SetupCompleteScreen(
+            onExploreMovies = {
+              viewModel.skipSetupToBrowse()
+              navController.navigate(MovieOrbitRoutes.HOME) {
+                popUpTo(0) { inclusive = true }
+              }
+            },
+          )
+        }
+
+        composable(MovieOrbitRoutes.HOME) {
+          HomeScreen(
+            movies = movies,
+            isLoading = isHomeLoading,
+            isOffline = isOffline,
+            backendStatus = backendStatus,
+            onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
+            onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
+            onWatchMovieClick = { id -> navController.navigate(MovieOrbitRoutes.moviePlayer(id)) },
+            onFavoriteToggle = viewModel::toggleFavorite,
+            onSeeAllMoviesClick = { navigateTopTab(BottomNavTab.MOVIES) },
+            onOpenSettingsClick = { navController.navigate(MovieOrbitRoutes.SETTINGS) },
+            onOpenFavoritesClick = { navigateTopTab(BottomNavTab.FAVORITES) },
+            onRetryConnection = viewModel::retryConnection,
+          )
+        }
+
+        composable(MovieOrbitRoutes.MOVIES) {
+          MoviesBrowseScreen(
+            allMovies = movies,
+            onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
+            onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
+            onFavoriteToggle = viewModel::toggleFavorite,
+            onOpenSearchFilters = { navController.navigate(MovieOrbitRoutes.SEARCH_FILTERS) },
+          )
+        }
+
+        composable(MovieOrbitRoutes.SEARCH) {
+          SearchScreen(
+            query = searchFilterState.query,
+            recentSearches = recentSearches,
+            popularMovies = movies,
+            onQueryChange = viewModel::updateSearchQuery,
+            onSubmitSearch = { submitted ->
+              viewModel.submitSearch(submitted)
+              navController.navigate(MovieOrbitRoutes.SEARCH_RESULTS)
+            },
+            onRemoveRecentSearch = viewModel::removeRecentSearch,
+            onClearRecentSearches = viewModel::clearRecentSearches,
+            onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
+          )
+        }
+
+        composable(MovieOrbitRoutes.SEARCH_RESULTS) {
+          SearchResultsScreen(
+            filterState = searchFilterState,
+            results = searchResults,
+            onBackClick = { navController.popBackStack() },
+            onQueryChange = viewModel::updateSearchQuery,
+            onSubmitSearch = viewModel::submitSearch,
+            onOpenFilters = { navController.navigate(MovieOrbitRoutes.SEARCH_FILTERS) },
+            onCycleSort = viewModel::cycleSearchSort,
+            onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
+            onFavoriteToggle = viewModel::toggleFavorite,
+          )
+        }
+
+        composable(MovieOrbitRoutes.SEARCH_FILTERS) {
+          SearchFiltersScreen(
+            currentFilter = searchFilterState,
+            matchingCountProvider = viewModel::countMatchingMovies,
+            onBackClick = { navController.popBackStack() },
+            onApplyFilters = { applied ->
+              viewModel.applySearchFilters(applied)
+              navController.navigate(MovieOrbitRoutes.SEARCH_RESULTS) {
+                popUpTo(MovieOrbitRoutes.SEARCH_FILTERS) { inclusive = true }
+              }
+            },
+          )
+        }
+
+        composable(
+          route = MovieOrbitRoutes.MOVIE_DETAILS,
+          arguments = listOf(navArgument("movieId") { type = NavType.StringType }),
+        ) { entry ->
+          val movieId = entry.arguments?.getString("movieId").orEmpty()
+          val movie = viewModel.findMovieById(movieId)
+          MovieDetailsScreen(
+            movie = movie,
+            relatedMovies = viewModel.relatedMoviesFor(movie),
+            onBackClick = { navController.popBackStack() },
+            onPlayClick = { id -> navController.navigate(MovieOrbitRoutes.moviePlayer(id)) },
+            onDownloadClick = viewModel::requestDownload,
+            onFavoriteToggle = viewModel::toggleFavorite,
+            onRemindMeClick = viewModel::remindMeWhenAvailable,
+            onRelatedMovieClick = { relatedId ->
+              navController.navigate(MovieOrbitRoutes.movieDetails(relatedId))
+            },
+          )
+        }
+
+        composable(
+          route = MovieOrbitRoutes.MOVIE_PLAYER,
+          arguments = listOf(navArgument("movieId") { type = NavType.StringType }),
+        ) { entry ->
+          val movieId = entry.arguments?.getString("movieId").orEmpty()
+          val movie = viewModel.findMovieById(movieId)
+          MoviePlayerScreen(
+            movie = movie,
+            onClose = { navController.popBackStack() },
+          )
+        }
+
+        composable(MovieOrbitRoutes.FAVORITES) {
+          FavoritesScreen(
+            favorites = favorites,
+            onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
+            onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
+            onFavoriteToggle = viewModel::toggleFavorite,
+            onDiscoverMoviesClick = { navigateTopTab(BottomNavTab.MOVIES) },
+          )
+        }
+
+        composable(MovieOrbitRoutes.PROFILE) {
+          ProfileScreen(
+            profile = userProfile,
+            channelInfo = personalChannel,
+            hasUnreadNotifications = hasUnreadNotifications,
+            onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
+            onTelegramAccountClick = { navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT) },
+            onWatchHistoryClick = { navController.navigate(MovieOrbitRoutes.WATCH_HISTORY) },
+            onPreferencesClick = { navController.navigate(MovieOrbitRoutes.MY_PREFERENCES) },
+            onNotificationsClick = { navController.navigate(MovieOrbitRoutes.NOTIFICATIONS) },
+            onSettingsClick = { navController.navigate(MovieOrbitRoutes.SETTINGS) },
+            onHelpSupportClick = { navController.navigate(MovieOrbitRoutes.HELP_SUPPORT) },
+            onAboutClick = { navController.navigate(MovieOrbitRoutes.ABOUT_MOVIEORBIT) },
+            onSignInClick = {
+              viewModel.resetTelegramAuthState()
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
+            },
+            onConfirmSignOut = viewModel::signOut,
+          )
+        }
+
+        composable(MovieOrbitRoutes.WATCH_HISTORY) {
+          WatchHistoryScreen(
+            history = watchHistory,
+            onBackClick = { navController.popBackStack() },
+            onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
+            onResumeClick = { id -> navController.navigate(MovieOrbitRoutes.moviePlayer(id)) },
+            onClearHistory = viewModel::clearWatchHistory,
+            onDiscoverClick = { navigateTopTab(BottomNavTab.MOVIES) },
+          )
+        }
+
+        composable(MovieOrbitRoutes.MY_PREFERENCES) {
+          MyPreferencesScreen(
+            initialPreferences = userPreferences,
+            onBackClick = { navController.popBackStack() },
+            onSavePreferences = { updated ->
+              viewModel.saveUserPreferences(updated)
+              navController.popBackStack()
+            },
+          )
+        }
+
+        composable(MovieOrbitRoutes.NOTIFICATIONS) {
+          NotificationsScreen(
+            notifications = notifications,
+            onBackClick = { navController.popBackStack() },
+            onMarkAllRead = viewModel::markAllNotificationsRead,
+            onNotificationClick = { item ->
+              viewModel.markNotificationRead(item.id)
+              val movieId = item.targetMovieId
+              if (!movieId.isNullOrBlank()) {
+                navController.navigate(MovieOrbitRoutes.movieDetails(movieId))
+              }
+            },
+          )
+        }
+
+        composable(MovieOrbitRoutes.SETTINGS) {
+          SettingsScreen(
+            preferences = userPreferences,
+            profile = userProfile,
+            backendStatus = backendStatus,
+            onBackClick = { navController.popBackStack() },
+            onUpdatePreferences = viewModel::saveUserPreferences,
+            onUpdateBackendUrl = viewModel::updateBackendUrl,
+            onTelegramAccountClick = { navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT) },
+            onHelpSupportClick = { navController.navigate(MovieOrbitRoutes.HELP_SUPPORT) },
+            onAboutClick = { navController.navigate(MovieOrbitRoutes.ABOUT_MOVIEORBIT) },
+          )
+        }
+
+        composable(MovieOrbitRoutes.TELEGRAM_ACCOUNT) {
+          TelegramAccountScreen(
+            profile = userProfile,
+            channelInfo = personalChannel,
+            onBackClick = { navController.popBackStack() },
+            onSetupOrReconnectChannel = { navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) },
+            onDisconnectChannel = viewModel::disconnectPersonalChannel,
+            onSignOut = viewModel::signOut,
+          )
+        }
+
+        composable(MovieOrbitRoutes.ABOUT_MOVIEORBIT) {
+          AboutMovieOrbitScreen(
+            onBackClick = { navController.popBackStack() },
+            onOpenHelp = { navController.navigate(MovieOrbitRoutes.HELP_SUPPORT) },
+          )
+        }
+
+        composable(MovieOrbitRoutes.HELP_SUPPORT) {
+          HelpSupportScreen(
+            onBackClick = { navController.popBackStack() },
+            onReturnHome = {
+              navController.navigate(MovieOrbitRoutes.HOME) {
+                popUpTo(MovieOrbitRoutes.HOME) { inclusive = true }
+              }
+            },
+          )
+        }
+      }
+    }
+  }
+}
