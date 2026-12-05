@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "MovieOrbit",
+  "description": "MovieOrbit movie discovery, personal Telegram channel delivery, and streaming application.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
