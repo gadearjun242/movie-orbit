@@ -1,6 +1,22 @@
 package com.example.data
 
+import android.content.Context
+import android.net.Uri
 import com.example.BuildConfig
+import com.example.ads.AdPlaybackScheduler
+import com.example.ads.AdSessionState
+import com.example.data.local.AdSessionStateEntity
+import com.example.data.local.DownloadRecordEntity
+import com.example.data.local.EntityMappers.toDomain
+import com.example.data.local.EntityMappers.toEntity
+import com.example.data.local.FavoriteEntity
+import com.example.data.local.MovieOrbitDatabase
+import com.example.data.local.SyncOutboxEntity
+import com.example.data.local.WatchProgressEntity
+import com.example.downloads.MovieDownloadWorker
+import com.google.firebase.messaging.FirebaseMessaging
+import java.io.File
+import kotlinx.coroutines.tasks.await
 import com.example.model.BackendConnectionConfig
 import com.example.model.DownloadRecord
 import com.example.model.Movie
@@ -8,44 +24,89 @@ import com.example.model.NotificationItem
 import com.example.model.PersonalChannelInfo
 import com.example.model.PersonalChannelState
 import com.example.model.SearchFilterState
+import com.example.model.UserPreferences
 import com.example.model.UserProfile
 import com.example.model.WatchHistoryEntry
+import com.example.network.AdCampaignDto
+import com.example.network.AuthCallbackRequestDto
+import com.example.network.AuthStartRequestDto
+import com.example.network.ChannelChallengeRequestDto
+import com.example.network.ChannelChallengeResponseDto
+import com.example.network.DeviceRegisterRequestDto
+import com.example.network.MovieOrbitNetworkClient
+import com.example.network.VerifyPairingRequestDto
 import com.example.security.DeviceCryptoVault
+import com.example.sync.SyncOutboxWorker
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Local-first MovieOrbit repository.
+ * Local-first MovieOrbit repository backed by Room, DataStore, Android Keystore, and Retrofit.
  * Starts strictly empty (0 fake movies, 0 fake history, 0 fake notifications) until the
  * MovieOrbit backend and user's personal Telegram channel are configured and synced.
  */
 class MovieOrbitRepository(
+  private val appContext: Context,
   private val sessionStore: MovieOrbitSessionStore,
   private val cryptoVault: DeviceCryptoVault,
 ) {
-  private val httpClient = OkHttpClient.Builder()
+  private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val db = MovieOrbitDatabase.getInstance(appContext)
+  val networkClient = MovieOrbitNetworkClient(cryptoVault)
+
+  private val healthClient = OkHttpClient.Builder()
     .connectTimeout(4, TimeUnit.SECONDS)
     .readTimeout(6, TimeUnit.SECONDS)
     .build()
 
-  private val _movies = MutableStateFlow<List<Movie>>(emptyList())
-  val movies: StateFlow<List<Movie>> = _movies.asStateFlow()
+  val movies: StateFlow<List<Movie>> = combine(
+    db.movieDao().observeMovies(),
+    db.favoriteDao().observeFavorites(),
+  ) { movieEntities, favEntities ->
+    val favSet = favEntities.map { it.movieId }.toSet()
+    movieEntities.map { it.toDomain(isFavorite = favSet.contains(it.id)) }
+  }.stateIn(repoScope, SharingStarted.Eagerly, emptyList())
 
-  private val _watchHistory = MutableStateFlow<List<WatchHistoryEntry>>(emptyList())
-  val watchHistory: StateFlow<List<WatchHistoryEntry>> = _watchHistory.asStateFlow()
+  val watchHistory: StateFlow<List<WatchHistoryEntry>> = combine(
+    db.watchProgressDao().observeAll(),
+    movies,
+  ) { progressList, currentMovies ->
+    val movieMap = currentMovies.associateBy { it.id }
+    progressList.mapNotNull { entry ->
+      val m = movieMap[entry.movieId] ?: return@mapNotNull null
+      entry.toDomain(m)
+    }
+  }.stateIn(repoScope, SharingStarted.Eagerly, emptyList())
 
-  private val _notifications = MutableStateFlow<List<NotificationItem>>(emptyList())
-  val notifications: StateFlow<List<NotificationItem>> = _notifications.asStateFlow()
+  val notifications: StateFlow<List<NotificationItem>> = db.notificationDao()
+    .observeAll()
+    .map { list -> list.map { it.toDomain() } }
+    .stateIn(repoScope, SharingStarted.Eagerly, emptyList())
 
-  private val _downloads = MutableStateFlow<List<DownloadRecord>>(emptyList())
-  val downloads: StateFlow<List<DownloadRecord>> = _downloads.asStateFlow()
+  val downloads: StateFlow<List<DownloadRecord>> = db.downloadRecordDao()
+    .observeAll()
+    .map { list -> list.map { it.toDomain() } }
+    .stateIn(repoScope, SharingStarted.Eagerly, emptyList())
+
+  val pendingSyncCount: Flow<Int> = db.syncOutboxDao().observePendingCount()
 
   private val _userProfile = MutableStateFlow(
     UserProfile(displayName = "Guest Viewer", username = "Not connected", isSignedIn = false)
@@ -62,6 +123,40 @@ class MovieOrbitRepository(
   )
   val backendStatus: StateFlow<BackendConnectionConfig> = _backendStatus.asStateFlow()
 
+  private val _activeAds = MutableStateFlow<List<AdCampaignDto>>(emptyList())
+  val activeAds: StateFlow<List<AdCampaignDto>> = _activeAds.asStateFlow()
+
+  private val _recommendedMovies = MutableStateFlow<List<Movie>>(emptyList())
+  val recommendedMovies: StateFlow<List<Movie>> = _recommendedMovies.asStateFlow()
+
+  data class PlaybackSourceInfo(
+    val uri: Uri,
+    val isOfflineFile: Boolean,
+    val authHeaderValue: String?,
+  )
+
+  init {
+    repoScope.launch {
+      restoreProfileFromVault()
+    }
+  }
+
+  private suspend fun restoreProfileFromVault() {
+    val profileJson = cryptoVault.getUserProfileJson() ?: return
+    val token = cryptoVault.getAccessToken()
+    if (token.isNullOrBlank()) return
+    try {
+      val obj = JSONObject(profileJson)
+      _userProfile.value = UserProfile(
+        displayName = obj.optString("displayName", "MovieOrbit Viewer"),
+        username = obj.optString("username", ""),
+        avatarUrl = obj.optString("avatarUrl").ifBlank { null },
+        isSignedIn = true,
+      )
+    } catch (_: Exception) {
+    }
+  }
+
   suspend fun checkBackendCapabilities(baseUrl: String): BackendConnectionConfig {
     val cleanBase = baseUrl.trimEnd('/')
     val rootBase = cleanBase.removeSuffix("/api/v1")
@@ -71,7 +166,7 @@ class MovieOrbitRepository(
           .url("$rootBase/api/v1/system/capabilities")
           .get()
           .build()
-        httpClient.newCall(request).execute().use { response ->
+        healthClient.newCall(request).execute().use { response ->
           if (!response.isSuccessful) {
             val failed = BackendConnectionConfig(apiBaseUrl = cleanBase, isBackendReachable = false)
             _backendStatus.value = failed
@@ -85,8 +180,8 @@ class MovieOrbitRepository(
             isBackendReachable = true,
             isMongoConfigured = integrations?.optBoolean("mongoConfigured", false) ?: false,
             isTelegramConfigured =
-              (integrations?.optBoolean("telegramMtprotoBackendOnly", false) ?: false) &&
-                (integrations?.optBoolean("telegramBotWebhook", false) ?: false),
+              (integrations?.optBoolean("telegramMtprotoConfigured", false) ?: false) &&
+                (integrations?.optBoolean("telegramBotConfigured", false) ?: false),
           )
           _backendStatus.value = updated
           updated
@@ -99,44 +194,380 @@ class MovieOrbitRepository(
     }
   }
 
+  suspend fun syncCatalogueAndAccount(): Boolean = withContext(Dispatchers.IO) {
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val api = networkClient.serviceFor(baseUrl)
+    try {
+      val moviesRes = api.listMovies()
+      if (moviesRes.isSuccessful) {
+        val dtos = moviesRes.body()?.movies.orEmpty()
+        db.movieDao().upsertAll(dtos.map { it.toEntity() })
+        dtos.filter { it.isFavorite }.forEach {
+          db.favoriteDao().insert(FavoriteEntity(movieId = it.id))
+        }
+      }
+      val adsRes = api.getEligibleAds()
+      if (adsRes.isSuccessful) {
+        _activeAds.value = adsRes.body()?.ads.orEmpty()
+      }
+      val recRes = api.getRecommendations()
+      if (recRes.isSuccessful) {
+        val favIds = db.favoriteDao().observeFavorites().first().map { it.movieId }.toSet()
+        _recommendedMovies.value = recRes.body()?.movies.orEmpty().map { dto ->
+          dto.toEntity().toDomain(isFavorite = favIds.contains(dto.id))
+        }
+      }
+      if (!cryptoVault.getAccessToken().isNullOrBlank()) {
+        val meRes = api.getMe()
+        if (meRes.isSuccessful) {
+          val me = meRes.body()
+          if (me != null) {
+            saveSignedInProfile(me.user.displayName, me.user.username, me.user.avatarUrl)
+            val chStatus = runCatching { PersonalChannelState.valueOf(me.personalChannel?.status ?: "NOT_CREATED") }
+              .getOrDefault(PersonalChannelState.NOT_CREATED)
+            _personalChannel.value = PersonalChannelInfo(
+              channelTitle = me.personalChannel?.channelTitle ?: "MovieOrbit — My Movies",
+              state = chStatus,
+              botUsername = me.personalChannel?.botUsername ?: "",
+            )
+          }
+        }
+        val notifRes = api.listNotifications()
+        if (notifRes.isSuccessful) {
+          val items = notifRes.body()?.notifications.orEmpty().map { it.toEntity() }
+          db.notificationDao().upsertAll(items)
+        }
+        runCatching {
+          val fcmToken = FirebaseMessaging.getInstance().token.await()
+          if (!fcmToken.isNullOrBlank()) {
+            registerFcmToken(fcmToken)
+          }
+        }
+      }
+      SyncOutboxWorker.enqueue(appContext)
+      true
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  suspend fun startTelegramAuthDeepLink(): String? = withContext(Dispatchers.IO) {
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val deviceId = cryptoVault.getOrCreateDeviceId()
+    val res = networkClient.serviceFor(baseUrl).startTelegramAuth(AuthStartRequestDto(deviceId = deviceId))
+    if (res.isSuccessful) res.body()?.telegramDeepLink else null
+  }
+
+  suspend fun completeTelegramAuthFromCallback(params: Map<String, String>): Boolean = withContext(Dispatchers.IO) {
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val deviceId = cryptoVault.getOrCreateDeviceId()
+    val dto = AuthCallbackRequestDto(
+      id = params["id"] ?: return@withContext false,
+      first_name = params["first_name"] ?: return@withContext false,
+      last_name = params["last_name"],
+      username = params["username"],
+      photo_url = params["photo_url"],
+      auth_date = params["auth_date"] ?: return@withContext false,
+      hash = params["hash"] ?: return@withContext false,
+      deviceId = deviceId,
+    )
+    val res = networkClient.serviceFor(baseUrl).completeTelegramAuth(dto)
+    if (!res.isSuccessful) return@withContext false
+    val body = res.body() ?: return@withContext false
+    cryptoVault.saveAuthTokens(body.accessToken, body.refreshToken)
+    saveSignedInProfile(body.user.displayName, body.user.username, body.user.avatarUrl)
+    val chStatus = runCatching { PersonalChannelState.valueOf(body.personalChannel?.status ?: "NOT_CREATED") }
+      .getOrDefault(PersonalChannelState.NOT_CREATED)
+    _personalChannel.value = PersonalChannelInfo(
+      channelTitle = body.personalChannel?.channelTitle ?: "MovieOrbit — My Movies",
+      state = chStatus,
+    )
+    true
+  }
+
+  suspend fun requestPersonalChannelChallenge(): ChannelChallengeResponseDto? = withContext(Dispatchers.IO) {
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val res = networkClient.serviceFor(baseUrl).createChannelChallenge(ChannelChallengeRequestDto(true))
+    if (!res.isSuccessful) {
+      _personalChannel.value = _personalChannel.value.copy(
+        state = PersonalChannelState.FAILED,
+        errorMessage = "Could not start Telegram channel setup (HTTP ${res.code()}).",
+      )
+      return@withContext null
+    }
+    val body = res.body() ?: return@withContext null
+    _personalChannel.value = PersonalChannelInfo(
+      channelTitle = body.channelTitle,
+      state = PersonalChannelState.AWAITING_QR_APPROVAL,
+      botUsername = body.botUsername,
+      qrDeepLinkUrl = body.qrDeepLinkUrl,
+    )
+    body
+  }
+
+  suspend fun verifyChannelPairing(nonce: String, channelId: String): Boolean = withContext(Dispatchers.IO) {
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val res = networkClient.serviceFor(baseUrl)
+      .verifyChannelPairing(VerifyPairingRequestDto(nonce = nonce, telegramChannelId = channelId))
+    if (res.isSuccessful) {
+      _personalChannel.value = _personalChannel.value.copy(state = PersonalChannelState.CONNECTED, errorMessage = null)
+      syncCatalogueAndAccount()
+      true
+    } else false
+  }
+
+  private suspend fun saveSignedInProfile(displayName: String, username: String, avatarUrl: String?) {
+    val json = JSONObject().apply {
+      put("displayName", displayName)
+      put("username", username)
+      put("avatarUrl", avatarUrl ?: "")
+    }.toString()
+    cryptoVault.saveUserProfileJson(json)
+    _userProfile.value = UserProfile(displayName, username, avatarUrl, isSignedIn = true)
+  }
+
   fun toggleFavorite(movieId: String) {
-    _movies.value = _movies.value.map { movie ->
-      if (movie.id == movieId) movie.copy(isFavorite = !movie.isFavorite) else movie
+    repoScope.launch {
+      val currentlyFav = db.favoriteDao().isFavorite(movieId)
+      if (currentlyFav) {
+        db.favoriteDao().deleteByMovieId(movieId)
+      } else {
+        db.favoriteDao().insert(FavoriteEntity(movieId = movieId))
+      }
+      enqueueOutbox(
+        operationType = if (currentlyFav) SyncOutboxWorker.OP_FAVORITE_REMOVE else SyncOutboxWorker.OP_FAVORITE_ADD,
+        targetId = movieId,
+      )
+    }
+  }
+
+  fun saveWatchProgress(movieId: String, positionMs: Long, durationMs: Long, completed: Boolean) {
+    repoScope.launch {
+      val minutes = (positionMs / 60_000L).toInt()
+      db.watchProgressDao().upsert(
+        WatchProgressEntity(
+          movieId = movieId,
+          watchedPositionMs = positionMs,
+          totalDurationMs = durationMs,
+          completed = completed,
+          lastWatchedLabel = if (completed) "Finished" else "${minutes}m watched",
+        )
+      )
+      val payload = JSONObject().apply {
+        put("positionMs", positionMs)
+        put("durationMs", durationMs)
+        put("completed", completed)
+      }.toString()
+      enqueueOutbox(SyncOutboxWorker.OP_PROGRESS_UPDATE, movieId, payload)
+    }
+  }
+
+  fun enqueuePreferencesSync(prefs: UserPreferences) {
+    repoScope.launch {
+      sessionStore.savePreferences(prefs)
+      enqueueOutbox(SyncOutboxWorker.OP_PREFS_UPDATE, "prefs")
+    }
+  }
+
+  fun enqueueAnalyticsEvent(eventType: String, movieId: String = "", sessionId: String = "", watchedMs: Long = 0, completionPercent: Int = 0) {
+    repoScope.launch {
+      val payload = JSONObject().apply {
+        put("eventType", eventType)
+        put("sessionId", sessionId)
+        put("watchedMs", watchedMs)
+        put("completionPercent", completionPercent)
+      }.toString()
+      enqueueOutbox(SyncOutboxWorker.OP_ANALYTICS_EVENT, movieId, payload)
+    }
+  }
+
+  fun enqueueAdEvent(campaignId: String, eventType: String, movieId: String = "", sessionId: String = "", slotIndex: Int = 0) {
+    repoScope.launch {
+      val payload = JSONObject().apply {
+        put("campaignId", campaignId)
+        put("eventType", eventType)
+        put("sessionId", sessionId)
+        put("slotIndex", slotIndex)
+      }.toString()
+      enqueueOutbox(SyncOutboxWorker.OP_AD_EVENT, movieId, payload)
+    }
+  }
+
+  suspend fun registerFcmToken(fcmToken: String) = withContext(Dispatchers.IO) {
+    if (cryptoVault.getAccessToken().isNullOrBlank()) return@withContext
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val deviceId = cryptoVault.getOrCreateDeviceId()
+    runCatching {
+      networkClient.serviceFor(baseUrl).registerDevice(
+        DeviceRegisterRequestDto(deviceId = deviceId, fcmToken = fcmToken)
+      )
     }
   }
 
   fun markAllNotificationsRead() {
-    _notifications.value = _notifications.value.map { it.copy(isUnread = false) }
+    repoScope.launch {
+      db.notificationDao().markAllRead()
+      enqueueOutbox(SyncOutboxWorker.OP_NOTIF_READ_ALL, "all")
+    }
   }
 
   fun markNotificationRead(id: String) {
-    _notifications.value = _notifications.value.map {
-      if (it.id == id) it.copy(isUnread = false) else it
+    repoScope.launch {
+      db.notificationDao().markRead(id)
+      enqueueOutbox(SyncOutboxWorker.OP_NOTIF_READ, id)
     }
   }
 
   fun clearWatchHistory() {
-    _watchHistory.value = emptyList()
+    repoScope.launch {
+      db.watchProgressDao().clearAll()
+      enqueueOutbox(SyncOutboxWorker.OP_HISTORY_CLEAR, "history")
+    }
   }
 
-  fun filterMovies(filter: SearchFilterState): List<Movie> {
-    return MovieFilterEngine.filterMovies(_movies.value, filter)
+  private suspend fun enqueueOutbox(operationType: String, targetId: String, payloadJson: String = "{}") {
+    db.syncOutboxDao().enqueue(
+      SyncOutboxEntity(
+        id = "evt_${UUID.randomUUID()}",
+        operationType = operationType,
+        targetId = targetId,
+        payloadJson = payloadJson,
+        clientUpdatedAtIso = Instant.now().toString(),
+      )
+    )
+    SyncOutboxWorker.enqueue(appContext)
   }
 
-  fun findMovieById(movieId: String): Movie? = _movies.value.firstOrNull { it.id == movieId }
+  fun filterMovies(filter: SearchFilterState): List<Movie> = MovieFilterEngine.filterMovies(movies.value, filter)
+
+  fun findMovieById(movieId: String): Movie? = movies.value.firstOrNull { it.id == movieId }
+
+  suspend fun findWatchProgress(movieId: String): WatchProgressEntity? = db.watchProgressDao().findByMovieId(movieId)
+
+  suspend fun findLocalDownloadedFile(movieId: String): String? {
+    val rec = db.downloadRecordDao().findByMovieId(movieId) ?: return null
+    if (rec.status == "COMPLETED" && rec.localFilePath.isNotBlank() && File(rec.localFilePath).exists()) {
+      return rec.localFilePath
+    }
+    return null
+  }
+
+  suspend fun resolvePlaybackSource(movieId: String): PlaybackSourceInfo = withContext(Dispatchers.IO) {
+    val localPath = findLocalDownloadedFile(movieId)
+    if (localPath != null) {
+      return@withContext PlaybackSourceInfo(
+        uri = Uri.fromFile(File(localPath)),
+        isOfflineFile = true,
+        authHeaderValue = null,
+      )
+    }
+    val baseUrl = MovieOrbitNetworkClient.normalizeApiBaseUrl(sessionStore.apiBaseUrl.first())
+    val token = cryptoVault.getAccessToken()
+    PlaybackSourceInfo(
+      uri = Uri.parse("${baseUrl}movies/$movieId/stream"),
+      isOfflineFile = false,
+      authHeaderValue = token?.takeIf { it.isNotBlank() }?.let { "Bearer $it" },
+    )
+  }
+
+  suspend fun startDownload(movieId: String, title: String) = withContext(Dispatchers.IO) {
+    val existing = db.downloadRecordDao().findByMovieId(movieId)
+    if (existing != null && existing.status == "COMPLETED" && File(existing.localFilePath).exists()) {
+      return@withContext
+    }
+    if (existing != null && (existing.status == "QUEUED" || existing.status == "DOWNLOADING")) {
+      return@withContext
+    }
+    val wifiOnly = sessionStore.userPreferences.first().wifiOnlyDownloads
+    db.downloadRecordDao().upsert(
+      DownloadRecordEntity(
+        movieId = movieId,
+        title = title,
+        localFilePath = "",
+        sha256Checksum = "",
+        downloadedBytes = existing?.downloadedBytes ?: 0L,
+        totalBytes = existing?.totalBytes ?: 0L,
+        status = "QUEUED",
+        workRequestId = MovieDownloadWorker.uniqueWorkName(movieId),
+      )
+    )
+    MovieDownloadWorker.enqueue(appContext, movieId, title, wifiOnly)
+  }
+
+  suspend fun cancelDownload(movieId: String) = withContext(Dispatchers.IO) {
+    MovieDownloadWorker.cancel(appContext, movieId)
+    val offlineFile = File(File(appContext.filesDir, "offline_movies"), "$movieId.mp4")
+    val partFile = File(File(appContext.filesDir, "offline_movies"), "$movieId.mp4.part")
+    if (offlineFile.exists()) offlineFile.delete()
+    if (partFile.exists()) partFile.delete()
+    db.downloadRecordDao().deleteByMovieId(movieId)
+  }
+
+  suspend fun loadOrCreateAdSessionState(movieId: String, sessionId: String): AdSessionState =
+    withContext(Dispatchers.IO) {
+      val existing = db.adSessionStateDao().findByMovieId(movieId)
+      if (existing != null) {
+        AdSessionState(
+          movieId = existing.movieId,
+          sessionId = existing.sessionId,
+          preRollShown = existing.preRollShown,
+          midRollCount = existing.midRollCount,
+          lastAdContentPositionMs = existing.lastAdContentPositionMs,
+          shownSlotIndices = AdPlaybackScheduler.parseShownSlots(existing.shownSlotsCsv),
+        )
+      } else {
+        AdSessionState(movieId = movieId, sessionId = sessionId).also { saveAdSessionState(it) }
+      }
+    }
+
+  suspend fun saveAdSessionState(state: AdSessionState) = withContext(Dispatchers.IO) {
+    db.adSessionStateDao().upsert(
+      AdSessionStateEntity(
+        movieId = state.movieId,
+        sessionId = state.sessionId,
+        preRollShown = state.preRollShown,
+        midRollCount = state.midRollCount,
+        lastAdContentPositionMs = state.lastAdContentPositionMs,
+        shownSlotsCsv = AdPlaybackScheduler.serializeShownSlots(state.shownSlotIndices),
+      )
+    )
+  }
 
   fun disconnectPersonalChannel() {
-    _personalChannel.value = PersonalChannelInfo(state = PersonalChannelState.NOT_CREATED)
+    repoScope.launch {
+      runCatching {
+        val baseUrl = sessionStore.apiBaseUrl.first()
+        networkClient.serviceFor(baseUrl).disconnectChannel()
+      }
+      _personalChannel.value = PersonalChannelInfo(state = PersonalChannelState.NOT_CREATED)
+    }
   }
 
   suspend fun signOut() {
+    runCatching {
+      val baseUrl = sessionStore.apiBaseUrl.first()
+      networkClient.serviceFor(baseUrl).logout()
+    }
     cryptoVault.clearAllSessionSecrets()
     sessionStore.markSetupCompleted(false)
-    _userProfile.value = UserProfile(
-      displayName = "Guest Viewer",
-      username = "Not connected",
-      isSignedIn = false,
-    )
+    _userProfile.value = UserProfile(displayName = "Guest Viewer", username = "Not connected", isSignedIn = false)
+    _personalChannel.value = PersonalChannelInfo(state = PersonalChannelState.NOT_CREATED)
+  }
+
+  suspend fun deleteAccount() {
+    runCatching {
+      val baseUrl = sessionStore.apiBaseUrl.first()
+      networkClient.serviceFor(baseUrl).deleteAccount()
+    }
+    db.favoriteDao().clearAll()
+    db.watchProgressDao().clearAll()
+    db.notificationDao().clearAll()
+    db.downloadRecordDao().clearAll()
+    db.syncOutboxDao().clearAll()
+    db.adSessionStateDao().clearAll()
+    cryptoVault.clearAllSessionSecrets()
+    sessionStore.markSetupCompleted(false)
+    _userProfile.value = UserProfile(displayName = "Guest Viewer", username = "Not connected", isSignedIn = false)
     _personalChannel.value = PersonalChannelInfo(state = PersonalChannelState.NOT_CREATED)
   }
 }

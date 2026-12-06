@@ -54,8 +54,10 @@ import com.example.model.BackendConnectionConfig
 import com.example.model.Movie
 import com.example.model.MovieAvailability
 import com.example.model.MovieSortOption
+import com.example.network.AdCampaignDto
 import com.example.ui.components.FilterSortBottomSheet
 import com.example.ui.components.HomeLoadingSkeleton
+import com.example.ui.components.MovieOrbitAdBannerCard
 import com.example.ui.components.MovieOrbitBrandTopBar
 import com.example.ui.components.MovieOrbitEmptyState
 import com.example.ui.components.MovieOrbitErrorState
@@ -76,6 +78,10 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
   movies: List<Movie>,
+  recommendedMovies: List<Movie> = emptyList(),
+  bannerAd: AdCampaignDto? = null,
+  onAdImpression: (AdCampaignDto) -> Unit = {},
+  onAdClick: (AdCampaignDto) -> Unit = {},
   isLoading: Boolean,
   isOffline: Boolean,
   backendStatus: BackendConnectionConfig,
@@ -163,6 +169,18 @@ fun HomeScreen(
           }
 
           item {
+            if (bannerAd != null) {
+              Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                MovieOrbitAdBannerCard(
+                  campaign = bannerAd,
+                  onImpression = onAdImpression,
+                  onClickAd = onAdClick,
+                )
+              }
+            }
+          }
+
+          item {
             MovieRailSection(
               title = "Trending Now",
               movies = movies,
@@ -173,9 +191,10 @@ fun HomeScreen(
           }
 
           item {
+            val recommendedRail = recommendedMovies.ifEmpty { movies.sortedByDescending { it.ratingOutOfFive } }
             MovieRailSection(
               title = "Recommended for You",
-              movies = movies.sortedByDescending { it.ratingOutOfFive },
+              movies = recommendedRail,
               onSeeAllClick = onSeeAllMoviesClick,
               onMovieClick = onMovieClick,
               onFavoriteToggle = onFavoriteToggle,

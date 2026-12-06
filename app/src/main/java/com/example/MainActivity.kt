@@ -23,7 +23,11 @@ class MainActivity : ComponentActivity() {
   private val viewModel: MovieOrbitViewModel by viewModels {
     val app = application as MovieOrbitApplication
     val sessionStore = MovieOrbitSessionStore(applicationContext)
-    val repository = MovieOrbitRepository(sessionStore = sessionStore, cryptoVault = app.cryptoVault)
+    val repository = MovieOrbitRepository(
+      appContext = applicationContext,
+      sessionStore = sessionStore,
+      cryptoVault = app.cryptoVault,
+    )
     MovieOrbitViewModel.Factory(repository = repository, sessionStore = sessionStore)
   }
 

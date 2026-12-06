@@ -56,7 +56,10 @@ export function loadEnv(source = process.env) {
     tmdbApiKey: source.TMDB_API_KEY || '',
     tmdbBaseUrl: source.TMDB_BASE_URL || 'https://api.themoviedb.org/3',
     fcmProjectId: source.FCM_PROJECT_ID || '',
-    adAssetBaseUrl: source.AD_ASSET_BASE_URL || ''
+    adAssetBaseUrl: source.AD_ASSET_BASE_URL || '',
+    adminBootstrapEmail: source.ADMIN_BOOTSTRAP_EMAIL || '',
+    adminBootstrapPassword: source.ADMIN_BOOTSTRAP_PASSWORD || '',
+    cronSecret: source.CRON_SECRET || ''
   });
 }
 

@@ -1,5 +1,10 @@
 package com.example.ui.screens.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -64,8 +69,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -196,6 +204,12 @@ fun SettingsScreen(
 ) {
   var showBackendDialog by remember { mutableStateOf(false) }
   var showPrivacyDialog by remember { mutableStateOf(false) }
+  val context = LocalContext.current
+  val notifPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    onUpdatePreferences(preferences.copy(notificationsEnabled = granted))
+  }
 
   Column(
     modifier = Modifier
@@ -243,7 +257,21 @@ fun SettingsScreen(
             icon = Icons.Filled.Notifications,
             title = "Notification preferences",
             checked = preferences.notificationsEnabled,
-            onCheckedChange = { onUpdatePreferences(preferences.copy(notificationsEnabled = it)) },
+            onCheckedChange = { enable ->
+              if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                  context,
+                  Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                  onUpdatePreferences(preferences.copy(notificationsEnabled = true))
+                } else {
+                  notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+              } else {
+                onUpdatePreferences(preferences.copy(notificationsEnabled = enable))
+              }
+            },
           )
           HorizontalDivider(color = MoBorderSubtle)
           SettingsValueRow(icon = Icons.Filled.Language, title = "Language", value = preferences.appLanguage, onClick = {})
@@ -398,10 +426,12 @@ fun TelegramAccountScreen(
   onSetupOrReconnectChannel: () -> Unit,
   onDisconnectChannel: () -> Unit,
   onSignOut: () -> Unit,
+  onDeleteAccount: () -> Unit = {},
 ) {
   var showWhySheet by remember { mutableStateOf(false) }
   var showDisconnectDialog by remember { mutableStateOf(false) }
   var showSignOutDialog by remember { mutableStateOf(false) }
+  var showDeleteDialog by remember { mutableStateOf(false) }
   val channelConnected = channelInfo.state == PersonalChannelState.CONNECTED
 
   Column(
@@ -528,6 +558,17 @@ fun TelegramAccountScreen(
           },
           modifier = Modifier.fillMaxWidth(),
         )
+        MovieOrbitSecondaryButton(
+          text = "Delete MovieOrbit account",
+          onClick = { showDeleteDialog = true },
+          contentColor = MoError,
+          leadingIcon = {
+            Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = MoError, modifier = Modifier.size(18.dp))
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("delete_account_button"),
+        )
       }
 
       Row(
@@ -573,6 +614,19 @@ fun TelegramAccountScreen(
         onSignOut()
       },
       onDismiss = { showSignOutDialog = false },
+    )
+  }
+  if (showDeleteDialog) {
+    MovieOrbitConfirmationDialog(
+      icon = Icons.Filled.DeleteForever,
+      title = "Delete MovieOrbit account?",
+      message = "This permanently deletes your MovieOrbit backend account, watch history, favorites, and device session secrets.",
+      confirmLabel = "Delete permanently",
+      onConfirm = {
+        showDeleteDialog = false
+        onDeleteAccount()
+      },
+      onDismiss = { showDeleteDialog = false },
     )
   }
 }

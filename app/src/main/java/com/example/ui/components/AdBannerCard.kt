@@ -1,0 +1,139 @@
+package com.example.ui.components
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.network.AdCampaignDto
+import com.example.ui.theme.MoBorderSubtle
+import com.example.ui.theme.MoOrangePrimary
+import com.example.ui.theme.MoSurfaceRaised
+import com.example.ui.theme.MoSurfaceSecondary
+import com.example.ui.theme.MoTextMuted
+import com.example.ui.theme.MoTextPrimary
+import com.example.ui.theme.MoTextSecondary
+
+/**
+ * Policy-compliant sponsored banner card with explicit "Sponsored" disclosure.
+ * Renders zero footprint when no campaign is eligible/configured.
+ */
+@Composable
+fun MovieOrbitAdBannerCard(
+  campaign: AdCampaignDto?,
+  movieId: String = "",
+  onImpression: (AdCampaignDto) -> Unit,
+  onClickAd: (AdCampaignDto) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  if (campaign == null) return
+  val context = LocalContext.current
+
+  LaunchedEffect(campaign.id, movieId) {
+    onImpression(campaign)
+  }
+
+  Surface(
+    shape = RoundedCornerShape(18.dp),
+    color = MoSurfaceRaised,
+    border = BorderStroke(1.dp, MoBorderSubtle),
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("sponsored_banner_card")
+      .clickable {
+        onClickAd(campaign)
+        val url = campaign.clickThroughUrl
+        if (url.startsWith("https://")) {
+          runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+          }
+        }
+      },
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      if (campaign.mediaUrl.startsWith("https://") || campaign.mediaUrl.startsWith("http://")) {
+        AsyncImage(
+          model = campaign.mediaUrl,
+          contentDescription = campaign.title,
+          contentScale = ContentScale.Crop,
+          modifier = Modifier
+            .size(width = 84.dp, height = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MoSurfaceSecondary),
+        )
+      }
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(6.dp))
+              .background(MoOrangePrimary.copy(alpha = 0.16f))
+              .padding(horizontal = 7.dp, vertical = 2.dp),
+          ) {
+            Text("Sponsored", style = MaterialTheme.typography.labelSmall, color = MoOrangePrimary)
+          }
+          Text(
+            text = campaign.advertiserName,
+            style = MaterialTheme.typography.labelSmall,
+            color = MoTextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Text(
+          text = campaign.title,
+          style = MaterialTheme.typography.titleMedium,
+          color = MoTextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (campaign.clickThroughUrl.startsWith("https://")) {
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+          imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+          contentDescription = "Open sponsored link",
+          tint = MoTextSecondary,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    }
+  }
+}

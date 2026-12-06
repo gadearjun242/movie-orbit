@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -68,8 +69,12 @@ fun MovieOrbitApp(
   val scope = rememberCoroutineScope()
 
   val movies by viewModel.movies.collectAsStateWithLifecycle()
+  val recommendedMovies by viewModel.recommendedMovies.collectAsStateWithLifecycle()
   val favorites by viewModel.favorites.collectAsStateWithLifecycle()
   val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
+  val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+  val activeAds by viewModel.activeAds.collectAsStateWithLifecycle()
+  val activePairingNonce by viewModel.activePairingNonce.collectAsStateWithLifecycle()
   val notifications by viewModel.notifications.collectAsStateWithLifecycle()
   val hasUnreadNotifications by viewModel.hasUnreadNotifications.collectAsStateWithLifecycle()
   val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
@@ -82,10 +87,17 @@ fun MovieOrbitApp(
   val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
   val isHomeLoading by viewModel.isHomeLoading.collectAsStateWithLifecycle()
   val isOffline by viewModel.isOffline.collectAsStateWithLifecycle()
+  val uriHandler = LocalUriHandler.current
 
   LaunchedEffect(viewModel) {
     viewModel.snackbarMessages.collect { msg ->
       snackbarHostState.showSnackbar(msg)
+    }
+  }
+
+  LaunchedEffect(viewModel) {
+    viewModel.pendingExternalUri.collect { extUrl ->
+      runCatching { uriHandler.openUri(extUrl) }
     }
   }
 
@@ -94,6 +106,16 @@ fun MovieOrbitApp(
     val host = uri.host.orEmpty()
     val segments = uri.pathSegments
     when (host) {
+      "auth" -> {
+        if (uri.path?.startsWith("/telegram/callback") == true) {
+          val params = uri.queryParameterNames.associateWith { key -> uri.getQueryParameter(key).orEmpty() }
+          viewModel.handleTelegramAuthCallback(params) {
+            navController.navigate(MovieOrbitRoutes.TELEGRAM_CONNECTED) {
+              popUpTo(MovieOrbitRoutes.TELEGRAM_SIGN_IN) { inclusive = true }
+            }
+          }
+        }
+      }
       "movie" -> {
         val id = segments.firstOrNull()?.takeIf { it.isNotBlank() && it.length <= 64 }
         if (id != null) {
@@ -244,9 +266,18 @@ fun MovieOrbitApp(
           PersonalChannelSetupScreen(
             channelInfo = personalChannel,
             backendStatus = backendStatus,
+            pairingNonce = activePairingNonce,
             onBackClick = { navController.popBackStack() },
             onCreatePersonalChannel = { consentAccepted ->
               viewModel.requestPersonalChannelCreation(consentAccepted)
+            },
+            onOpenTelegramLink = { link -> runCatching { uriHandler.openUri(link) } },
+            onVerifyPairing = { channelId ->
+              viewModel.verifyPersonalChannelPairing(channelId) {
+                navController.navigate(MovieOrbitRoutes.SETUP_COMPLETE) {
+                  popUpTo(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) { inclusive = true }
+                }
+              }
             },
             onContinueLater = {
               viewModel.skipSetupToBrowse()
@@ -267,8 +298,13 @@ fun MovieOrbitApp(
         }
 
         composable(MovieOrbitRoutes.HOME) {
+          val homeBanner = activeAds.firstOrNull { it.placement == "BANNER_HOME" }
           HomeScreen(
             movies = movies,
+            recommendedMovies = recommendedMovies,
+            bannerAd = homeBanner,
+            onAdImpression = { ad -> viewModel.recordAdEvent(ad.id, "IMPRESSION", "", "", 0) },
+            onAdClick = { ad -> viewModel.recordAdEvent(ad.id, "CLICK", "", "", 0) },
             isLoading = isHomeLoading,
             isOffline = isOffline,
             backendStatus = backendStatus,
@@ -343,12 +379,19 @@ fun MovieOrbitApp(
         ) { entry ->
           val movieId = entry.arguments?.getString("movieId").orEmpty()
           val movie = viewModel.findMovieById(movieId)
+          val downloadRec = downloads.firstOrNull { it.movieId == movieId }
+          val detailsBanner = activeAds.firstOrNull { it.placement == "BANNER_DETAILS" }
           MovieDetailsScreen(
             movie = movie,
             relatedMovies = viewModel.relatedMoviesFor(movie),
+            downloadRecord = downloadRec,
+            bannerAd = detailsBanner,
+            onAdImpression = { ad -> viewModel.recordAdEvent(ad.id, "IMPRESSION", movieId, "", 0) },
+            onAdClick = { ad -> viewModel.recordAdEvent(ad.id, "CLICK", movieId, "", 0) },
             onBackClick = { navController.popBackStack() },
             onPlayClick = { id -> navController.navigate(MovieOrbitRoutes.moviePlayer(id)) },
             onDownloadClick = viewModel::requestDownload,
+            onCancelDownloadClick = viewModel::cancelOrRemoveDownload,
             onFavoriteToggle = viewModel::toggleFavorite,
             onRemindMeClick = viewModel::remindMeWhenAvailable,
             onRelatedMovieClick = { relatedId ->
@@ -365,6 +408,14 @@ fun MovieOrbitApp(
           val movie = viewModel.findMovieById(movieId)
           MoviePlayerScreen(
             movie = movie,
+            activeAds = activeAds,
+            resolveSource = viewModel::resolvePlaybackSource,
+            loadInitialProgressMs = viewModel::loadInitialProgressMs,
+            loadAdSessionState = viewModel::loadAdSessionState,
+            saveAdSessionState = viewModel::saveAdSessionState,
+            onSaveProgress = viewModel::saveWatchProgress,
+            onAnalyticsEvent = viewModel::recordAnalyticsEvent,
+            onAdEvent = viewModel::recordAdEvent,
             onClose = { navController.popBackStack() },
           )
         }
@@ -403,9 +454,11 @@ fun MovieOrbitApp(
         composable(MovieOrbitRoutes.WATCH_HISTORY) {
           WatchHistoryScreen(
             history = watchHistory,
+            downloads = downloads,
             onBackClick = { navController.popBackStack() },
             onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
             onResumeClick = { id -> navController.navigate(MovieOrbitRoutes.moviePlayer(id)) },
+            onCancelDownload = viewModel::cancelOrRemoveDownload,
             onClearHistory = viewModel::clearWatchHistory,
             onDiscoverClick = { navigateTopTab(BottomNavTab.MOVIES) },
           )
@@ -459,6 +512,12 @@ fun MovieOrbitApp(
             onSetupOrReconnectChannel = { navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) },
             onDisconnectChannel = viewModel::disconnectPersonalChannel,
             onSignOut = viewModel::signOut,
+            onDeleteAccount = {
+              viewModel.deleteAccount()
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN) {
+                popUpTo(0) { inclusive = true }
+              }
+            },
           )
         }
 

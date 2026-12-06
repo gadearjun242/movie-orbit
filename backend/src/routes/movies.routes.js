@@ -1,0 +1,233 @@
+import { Router } from 'express';
+import { optionalUserAuth, requireUserAuth } from '../middleware/auth.js';
+import { ApiError } from '../middleware/errorHandler.js';
+import { computeRecommendations } from '../services/recommendationService.js';
+import { getTelegramBotFileUrl } from '../services/telegramBotService.js';
+
+function mapMovieForClient(movie, favSet, deliveryMap) {
+  const delivery = deliveryMap.get(movie.publicId);
+  let availability = 'CATALOGUE_ONLY';
+  if (movie.status === 'UNAVAILABLE') {
+    availability = 'UNAVAILABLE';
+  } else if (delivery?.state === 'DELIVERED') {
+    availability = 'AVAILABLE_IN_CHANNEL';
+  } else if (delivery?.state === 'QUEUED' || delivery?.state === 'DELIVERING') {
+    availability = 'DELIVERY_PENDING';
+  }
+
+  return {
+    id: movie.publicId,
+    title: movie.title,
+    originalTitle: movie.originalTitle || movie.title,
+    synopsis: movie.synopsis || '',
+    releaseYear: movie.releaseYear || 2025,
+    releaseDateDisplay: movie.releaseDate || String(movie.releaseYear || ''),
+    runtimeMinutes: movie.runtimeMinutes || 0,
+    genres: movie.genres || [],
+    language: movie.language || 'English',
+    ageRating: movie.ageRating || 'NR',
+    ratingOutOfFive: Number(movie.rating || 0),
+    ratingSource: movie.ratingSource || 'TMDB',
+    posterUrl: movie.posterUrl || null,
+    backdropUrl: movie.backdropUrl || null,
+    trailerUrl: movie.trailerUrl || null,
+    availability,
+    isFavorite: favSet.has(movie.publicId),
+    isFeatured: Boolean(movie.isFeatured),
+    cast: movie.cast || [],
+    director: movie.director || ''
+  };
+}
+
+export function createMoviesRouter(env, store) {
+  const router = Router();
+  const optionalUser = optionalUserAuth(env, store);
+  const requireUser = requireUserAuth(env, store);
+
+  async function loadUserMovieContext(user) {
+    if (!user) {
+      return { favSet: new Set(), deliveryMap: new Map() };
+    }
+    const [favs, deliveries] = await Promise.all([
+      store.listFavorites(user.publicId),
+      store.listUserDeliveries(user.publicId)
+    ]);
+    return {
+      favSet: new Set(favs.map((f) => f.movieId)),
+      deliveryMap: new Map(deliveries.map((d) => [d.movieId, d]))
+    };
+  }
+
+  router.get('/movies', optionalUser, async (req, res, next) => {
+    try {
+      const { genre, year, minRating, sort, availableOnly, q } = req.query;
+      const movies = await store.listMovies({
+        status: 'PUBLISHED',
+        genre: typeof genre === 'string' ? genre : undefined,
+        year: typeof year === 'string' ? year : undefined,
+        minRating: typeof minRating === 'string' && minRating ? Number(minRating) : undefined,
+        query: typeof q === 'string' ? q : undefined
+      });
+
+      const { favSet, deliveryMap } = await loadUserMovieContext(req.user);
+      let mapped = movies.map((m) => mapMovieForClient(m, favSet, deliveryMap));
+
+      if (availableOnly === 'true') {
+        mapped = mapped.filter((m) => m.availability === 'AVAILABLE_IN_CHANNEL');
+      }
+      if (sort === 'TOP_RATED') {
+        mapped.sort((a, b) => b.ratingOutOfFive - a.ratingOutOfFive);
+      } else if (sort === 'LATEST') {
+        mapped.sort((a, b) => b.releaseYear - a.releaseYear);
+      }
+
+      return res.status(200).json({ movies: mapped, total: mapped.length });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/search', optionalUser, async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const movies = await store.listMovies({ status: 'PUBLISHED', query: q });
+      const { favSet, deliveryMap } = await loadUserMovieContext(req.user);
+      const mapped = movies.map((m) => mapMovieForClient(m, favSet, deliveryMap));
+      return res.status(200).json({ movies: mapped, query: q });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/recommendations', optionalUser, async (req, res, next) => {
+    try {
+      const movies = await store.listMovies({ status: 'PUBLISHED' });
+      const prefs = req.user ? await store.getPreferences(req.user.publicId) : {};
+      const favorites = req.user ? await store.listFavorites(req.user.publicId) : [];
+      const progress = req.user ? await store.listWatchProgress(req.user.publicId) : [];
+
+      const ranked = computeRecommendations({
+        movies,
+        preferences: prefs,
+        favorites,
+        watchProgress: progress
+      });
+
+      const { favSet, deliveryMap } = await loadUserMovieContext(req.user);
+      return res.status(200).json({
+        movies: ranked.map((m) => mapMovieForClient(m, favSet, deliveryMap))
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/movies/:id', optionalUser, async (req, res, next) => {
+    try {
+      const movie = await store.findMovieById(req.params.id);
+      if (!movie || movie.status === 'ARCHIVED' || movie.status === 'DRAFT') {
+        return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not found.'));
+      }
+      const { favSet, deliveryMap } = await loadUserMovieContext(req.user);
+      const all = await store.listMovies({ status: 'PUBLISHED' });
+      const related = all
+        .filter((m) => m.publicId !== movie.publicId && (m.genres || []).some((g) => (movie.genres || []).includes(g)))
+        .slice(0, 8)
+        .map((m) => mapMovieForClient(m, favSet, deliveryMap));
+
+      return res.status(200).json({
+        movie: mapMovieForClient(movie, favSet, deliveryMap),
+        related
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/movies/:id/download-manifest', requireUser, async (req, res, next) => {
+    try {
+      const movie = await store.findMovieById(req.params.id);
+      if (!movie || movie.status !== 'PUBLISHED') {
+        return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not available.'));
+      }
+      const asset = await store.findAssetForMovie(movie.publicId);
+      if (!asset) {
+        return next(new ApiError(404, 'ASSET_NOT_FOUND', 'No Telegram media file linked to this movie yet.'));
+      }
+      return res.status(200).json({
+        movieId: movie.publicId,
+        fileName: asset.fileName || `${movie.publicId}.mp4`,
+        mimeType: asset.mimeType || 'video/mp4',
+        fileSizeBytes: asset.fileSizeBytes || 0,
+        sha256Checksum: asset.sha256Checksum || '',
+        streamUrl: `${env.apiBaseUrl}/movies/${encodeURIComponent(movie.publicId)}/stream`
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  /**
+   * Authenticated HTTP Byte-Range proxy from Telegram Bot file URL (for <=20MB bot-accessible files)
+   * or MTProto range bridge, keeping TELEGRAM_BOT_TOKEN and TELEGRAM_API_HASH off Android devices.
+   */
+  router.get('/movies/:id/stream', requireUser, async (req, res, next) => {
+    try {
+      const movie = await store.findMovieById(req.params.id);
+      if (!movie || movie.status !== 'PUBLISHED') {
+        return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not available for streaming.'));
+      }
+
+      const deliveries = await store.listUserDeliveries(req.user.publicId);
+      const userDelivery = deliveries.find((d) => d.movieId === movie.publicId && d.state === 'DELIVERED');
+      if (!userDelivery) {
+        return next(
+          new ApiError(
+            403,
+            'CHANNEL_DELIVERY_REQUIRED',
+            'Movie must be delivered to your connected personal MovieOrbit channel before streaming.'
+          )
+        );
+      }
+
+      const asset = await store.findAssetForMovie(movie.publicId);
+      if (!asset || !asset.fileId) {
+        return next(new ApiError(404, 'ASSET_NOT_FOUND', 'No Telegram media asset linked to this movie.'));
+      }
+
+      const fileUrl = await getTelegramBotFileUrl(asset.fileId, env);
+      const upstreamHeaders = {};
+      if (typeof req.headers.range === 'string') {
+        upstreamHeaders.Range = req.headers.range;
+      }
+
+      const upstreamRes = await fetch(fileUrl, { headers: upstreamHeaders });
+      if (!upstreamRes.ok && upstreamRes.status !== 206) {
+        return next(new ApiError(502, 'STREAM_UPSTREAM_FAILED', `Upstream stream responded ${upstreamRes.status}`));
+      }
+
+      res.status(upstreamRes.status);
+      res.setHeader('Content-Type', asset.mimeType || 'video/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+      const contentLength = upstreamRes.headers.get('content-length');
+      const contentRange = upstreamRes.headers.get('content-range');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+
+      if (!upstreamRes.body) {
+        return res.end();
+      }
+      const reader = upstreamRes.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(Buffer.from(value));
+      }
+      return res.end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  return router;
+}

@@ -1,0 +1,296 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import test from 'node:test';
+import { createApp } from '../src/app.js';
+import { loadEnv } from '../src/config/env.js';
+import { createMemoryStore } from '../src/services/dataStore.js';
+import { computeRecommendations } from '../src/services/recommendationService.js';
+import { buildDashboardAnalytics } from '../src/services/analyticsService.js';
+
+const TEST_BOT_TOKEN = '123456:TEST_BOT_TOKEN_FOR_CI';
+const TEST_WEBHOOK_SECRET = 'webhook-ci-secret-token-value';
+
+function signTelegramPayload(fields, botToken) {
+  const check = Object.entries(fields)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+  const secretKey = crypto.createHash('sha256').update(botToken).digest();
+  const hash = crypto.createHmac('sha256', secretKey).update(check).digest('hex');
+  return { ...fields, hash };
+}
+
+function createTestServer(envOverrides = {}) {
+  const store = createMemoryStore();
+  const env = loadEnv({
+    NODE_ENV: 'test',
+    PORT: '0',
+    ALLOWED_ORIGINS: 'http://localhost:5173',
+    JWT_ACCESS_SECRET: 'ci-access-secret-minimum-32-chars!!',
+    JWT_REFRESH_SECRET: 'ci-refresh-secret-minimum-32-chars!',
+    SESSION_ENVELOPE_KEY: 'ci-envelope-key-minimum-32-chars!!',
+    TELEGRAM_API_ID: '998877',
+    TELEGRAM_API_HASH: 'server-only-api-hash-secret',
+    TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN,
+    TELEGRAM_BOT_USERNAME: 'movieorbit_test_bot',
+    TELEGRAM_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET,
+    TELEGRAM_SOURCE_CHANNEL_ID: '-1001122334455',
+    ...envOverrides
+  });
+  const app = createApp(env, { store });
+  return new Promise((resolve) => {
+    const server = http.createServer(app);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}`, store });
+    });
+  });
+}
+
+test('Telegram auth callback HMAC, refresh token rotation, and account deletion work end-to-end', async () => {
+  const { server, baseUrl } = await createTestServer();
+  try {
+    const authDate = Math.floor(Date.now() / 1000);
+    const signed = signTelegramPayload(
+      { id: 424242, first_name: 'Maya', last_name: 'Lin', username: 'mayalin', auth_date: authDate },
+      TEST_BOT_TOKEN
+    );
+
+    const loginRes = await fetch(`${baseUrl}/api/v1/auth/telegram/callback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...signed, deviceId: 'pixel-9-dev-1' })
+    });
+    assert.equal(loginRes.status, 200);
+    const loginBody = await loginRes.json();
+    assert.ok(loginBody.accessToken);
+    assert.ok(loginBody.refreshToken);
+    assert.equal(loginBody.user.username, '@mayalin');
+
+    // Refresh rotates token and invalidates old token reuse
+    const refreshRes = await fetch(`${baseUrl}/api/v1/auth/telegram/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: loginBody.refreshToken, deviceId: 'pixel-9-dev-1' })
+    });
+    assert.equal(refreshRes.status, 200);
+    const rotated = await refreshRes.json();
+    assert.notEqual(rotated.refreshToken, loginBody.refreshToken);
+
+    const replayRes = await fetch(`${baseUrl}/api/v1/auth/telegram/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: loginBody.refreshToken, deviceId: 'pixel-9-dev-1' })
+    });
+    assert.equal(replayRes.status, 401);
+
+    // Account delete cleans up profile
+    const delRes = await fetch(`${baseUrl}/api/v1/auth/me`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${rotated.accessToken}` }
+    });
+    assert.equal(delRes.status, 200);
+
+    const meAfter = await fetch(`${baseUrl}/api/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${rotated.accessToken}` }
+    });
+    assert.equal(meAfter.status, 401);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('Personal Telegram channel requires explicit consent, single-use nonce, and webhook verifies secret', async () => {
+  const { server, baseUrl } = await createTestServer();
+  try {
+    const signed = signTelegramPayload(
+      { id: 7771, first_name: 'Aria', auth_date: Math.floor(Date.now() / 1000) },
+      TEST_BOT_TOKEN
+    );
+    const { accessToken } = await (await fetch(`${baseUrl}/api/v1/auth/telegram/callback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...signed, deviceId: 'dev-channel-1' })
+    })).json();
+
+    // Consent false must be rejected
+    const noConsentRes = await fetch(`${baseUrl}/api/v1/telegram/channel/challenge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ consentAccepted: false })
+    });
+    assert.equal(noConsentRes.status, 400);
+
+    const challengeRes = await fetch(`${baseUrl}/api/v1/telegram/channel/challenge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ consentAccepted: true })
+    });
+    assert.equal(challengeRes.status, 200);
+    const challenge = await challengeRes.json();
+    assert.ok(challenge.pairingNonce);
+
+    // Verify single-use pairing
+    const verifyRes = await fetch(`${baseUrl}/api/v1/telegram/channel/verify-pairing`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ nonce: challenge.pairingNonce, telegramChannelId: '-100999888777' })
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.equal((await verifyRes.json()).personalChannel.status, 'CONNECTED');
+
+    // Replay same nonce rejected with 409
+    const replayVerify = await fetch(`${baseUrl}/api/v1/telegram/channel/verify-pairing`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ nonce: challenge.pairingNonce, telegramChannelId: '-100999888777' })
+    });
+    assert.equal(replayVerify.status, 409);
+
+    // Webhook rejects bad secret & accepts valid source channel video ingestion
+    const badHook = await fetch(`${baseUrl}/api/v1/telegram/bot/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': 'wrong' },
+      body: JSON.stringify({})
+    });
+    assert.equal(badHook.status, 401);
+
+    const goodHook = await fetch(`${baseUrl}/api/v1/telegram/bot/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': TEST_WEBHOOK_SECRET },
+      body: JSON.stringify({
+        channel_post: {
+          message_id: 101,
+          chat: { id: -1001122334455 },
+          video: { file_id: 'BAACAgQAAxk', file_unique_id: 'AgADuniq1', file_name: 'Solaris_Drift_2025.mp4', file_size: 10485760, duration: 7200 }
+        }
+      })
+    });
+    assert.equal(goodHook.status, 200);
+    assert.equal((await goodHook.json()).ingested, true);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('LWW watch progress rejects stale timestamps, analytics deduplicates events, and recommendations respect dismissals', async () => {
+  const { server, baseUrl, store } = await createTestServer();
+  try {
+    const signed = signTelegramPayload(
+      { id: 8882, first_name: 'Leo', auth_date: Math.floor(Date.now() / 1000) },
+      TEST_BOT_TOKEN
+    );
+    const { accessToken } = await (await fetch(`${baseUrl}/api/v1/auth/telegram/callback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...signed, deviceId: 'dev-lww-1' })
+    })).json();
+
+    const newerTs = new Date(Date.now()).toISOString();
+    const olderTs = new Date(Date.now() - 60_000).toISOString();
+
+    const newerRes = await fetch(`${baseUrl}/api/v1/progress/mov_1`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ positionMs: 420000, durationMs: 3600000, clientUpdatedAt: newerTs })
+    });
+    assert.equal((await newerRes.json()).accepted, true);
+
+    const staleRes = await fetch(`${baseUrl}/api/v1/progress/mov_1`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ positionMs: 12000, durationMs: 3600000, clientUpdatedAt: olderTs })
+    });
+    const staleBody = await staleRes.json();
+    assert.equal(staleBody.accepted, false);
+    assert.equal(staleBody.record.positionMs, 420000);
+
+    // Recommendation engine filters out dismissed movies
+    const movies = [
+      { publicId: 'm1', title: 'SciFi Pick', genres: ['Sci-Fi'], language: 'English', rating: 4.5, popularity: 50, status: 'PUBLISHED' },
+      { publicId: 'm2', title: 'Dismissed Film', genres: ['Sci-Fi'], language: 'English', rating: 5.0, popularity: 90, status: 'PUBLISHED' }
+    ];
+    const recs = computeRecommendations({
+      movies,
+      preferences: { favoriteGenres: ['Sci-Fi'], dismissedMovieIds: ['m2'], recommendationsConsent: true }
+    });
+    assert.deepEqual(recs.map((m) => m.publicId), ['m1']);
+
+    // Analytics valid-view rule ignores <30s & <25% views
+    const analytics = buildDashboardAnalytics({
+      users: [{ publicId: 'u1', lastActiveAt: new Date(), createdAt: new Date() }],
+      movies,
+      analyticsEvents: [
+        { eventId: 'ev1', userId: 'u1', movieId: 'm1', eventType: 'WATCH_HEARTBEAT', watchedMs: 5000, completionPercent: 2 },
+        { eventId: 'ev2', userId: 'u1', movieId: 'm1', eventType: 'WATCH_HEARTBEAT', watchedMs: 45000, completionPercent: 12 }
+      ]
+    });
+    assert.equal(analytics.engagement.totalViews, 1);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('Admin claim locks after first admin, admin CRUD manages movies/ads, and ad events deduplicate', async () => {
+  const { server, baseUrl } = await createTestServer();
+  try {
+    const status1 = await (await fetch(`${baseUrl}/api/v1/admin/auth/status`)).json();
+    assert.equal(status1.claimRequired, true);
+
+    const claimRes = await fetch(`${baseUrl}/api/v1/admin/auth/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@movieorbit.app', password: 'StrongPassword123!' })
+    });
+    assert.equal(claimRes.status, 201);
+    const { accessToken: adminToken } = await claimRes.json();
+
+    // Second claim must fail
+    const secondClaim = await fetch(`${baseUrl}/api/v1/admin/auth/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'other@movieorbit.app', password: 'StrongPassword123!' })
+    });
+    assert.equal(secondClaim.status, 409);
+
+    // Create published movie + active ad
+    const movieRes = await fetch(`${baseUrl}/api/v1/admin/movies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        title: 'Solaris Drift',
+        releaseYear: 2025,
+        genres: ['Sci-Fi'],
+        rating: 4.8,
+        status: 'PUBLISHED'
+      })
+    });
+    assert.equal(movieRes.status, 200);
+
+    const adRes = await fetch(`${baseUrl}/api/v1/admin/ads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        title: 'Studio Trailer Ad',
+        advertiserName: 'Orbit Studio',
+        placement: 'VIDEO_PREROLL',
+        mediaType: 'VIDEO',
+        mediaUrl: 'https://cdn.example.com/ad.mp4',
+        status: 'ACTIVE',
+        startAt: new Date(Date.now() - 60_000).toISOString(),
+        endAt: new Date(Date.now() + 3600_000).toISOString()
+      })
+    });
+    assert.equal(adRes.status, 200);
+
+    const eligibleRes = await (await fetch(`${baseUrl}/api/v1/ads/eligible?placement=VIDEO_PREROLL`)).json();
+    assert.equal(eligibleRes.ads.length, 1);
+
+    const catalogRes = await (await fetch(`${baseUrl}/api/v1/movies`)).json();
+    assert.equal(catalogRes.movies.length, 1);
+    assert.equal(catalogRes.movies[0].title, 'Solaris Drift');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

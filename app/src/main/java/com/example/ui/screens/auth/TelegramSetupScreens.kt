@@ -441,12 +441,16 @@ fun TelegramConnectedScreen(
 fun PersonalChannelSetupScreen(
   channelInfo: PersonalChannelInfo,
   backendStatus: BackendConnectionConfig,
+  pairingNonce: String?,
   onBackClick: () -> Unit,
   onCreatePersonalChannel: (consentAccepted: Boolean) -> Unit,
+  onOpenTelegramLink: (String) -> Unit,
+  onVerifyPairing: (channelId: String) -> Unit,
   onContinueLater: () -> Unit,
 ) {
   // Never pre-select consent!
   var consentChecked by remember { mutableStateOf(false) }
+  var channelIdInput by remember { mutableStateOf("") }
 
   Column(
     modifier = Modifier
@@ -535,26 +539,52 @@ fun PersonalChannelSetupScreen(
           channelInfo.state == PersonalChannelState.CREATING_CHANNEL ||
           channelInfo.state == PersonalChannelState.VERIFYING_NONCE
         ) {
-          Row(
+          Column(
             modifier = Modifier
               .fillMaxWidth()
               .clip(RoundedCornerShape(14.dp))
               .background(MoSurfaceSecondary)
               .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            CircularProgressIndicator(color = MoOrangePrimary, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-            Text(
-              text = when (channelInfo.state) {
-                PersonalChannelState.AWAITING_QR_APPROVAL -> "Waiting for approval in Telegram..."
-                PersonalChannelState.CREATING_CHANNEL -> "Creating private channel..."
-                PersonalChannelState.VERIFYING_NONCE -> "Verifying single-use pairing code..."
-                else -> "Setting up..."
-              },
-              style = MaterialTheme.typography.bodyMedium,
-              color = MoTextPrimary,
-            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              CircularProgressIndicator(color = MoOrangePrimary, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+              Text(
+                text = when (channelInfo.state) {
+                  PersonalChannelState.AWAITING_QR_APPROVAL -> "Waiting for approval in Telegram..."
+                  PersonalChannelState.CREATING_CHANNEL -> "Creating private channel..."
+                  PersonalChannelState.VERIFYING_NONCE -> "Verifying single-use pairing code..."
+                  else -> "Setting up..."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MoTextPrimary,
+              )
+            }
+            if (!channelInfo.qrDeepLinkUrl.isNullOrBlank()) {
+              MovieOrbitSecondaryButton(
+                text = "Open Telegram approval link",
+                onClick = { onOpenTelegramLink(channelInfo.qrDeepLinkUrl) },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+            if (!pairingNonce.isNullOrBlank()) {
+              androidx.compose.material3.OutlinedTextField(
+                value = channelIdInput,
+                onValueChange = { channelIdInput = it },
+                label = { Text("Personal Telegram Channel ID") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+              )
+              MovieOrbitPrimaryButton(
+                text = "Confirm channel pairing",
+                enabled = channelIdInput.trim().isNotEmpty(),
+                onClick = { onVerifyPairing(channelIdInput.trim()) },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
           }
         }
 

@@ -142,6 +142,20 @@ class DeviceCryptoVault(private val context: Context) {
     }
   }
 
+  suspend fun getUserProfileJson(): String? {
+    val encoded = context.encryptedSessionDataStore.data.first()[KEY_USER_PROFILE_JSON] ?: return null
+    return decryptString(encoded)
+  }
+
+  suspend fun getOrCreateDeviceId(): String {
+    val key = stringPreferencesKey("device_installation_id")
+    val existing = context.encryptedSessionDataStore.data.first()[key]
+    if (!existing.isNullOrBlank()) return existing
+    val generated = "mo_and_${java.util.UUID.randomUUID()}"
+    context.encryptedSessionDataStore.edit { it[key] = generated }
+    return generated
+  }
+
   fun observeHasSession(): Flow<Boolean> =
     context.encryptedSessionDataStore.data.map { prefs ->
       !prefs[KEY_ACCESS_TOKEN].isNullOrBlank()

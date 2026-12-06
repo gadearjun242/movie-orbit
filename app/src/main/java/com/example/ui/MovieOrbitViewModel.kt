@@ -3,9 +3,11 @@ package com.example.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.ads.AdSessionState
 import com.example.data.MovieOrbitRepository
 import com.example.data.MovieOrbitSessionStore
 import com.example.model.BackendConnectionConfig
+import com.example.model.DownloadRecord
 import com.example.model.Movie
 import com.example.model.MovieSortOption
 import com.example.model.NotificationItem
@@ -16,6 +18,7 @@ import com.example.model.TelegramAuthUiState
 import com.example.model.UserPreferences
 import com.example.model.UserProfile
 import com.example.model.WatchHistoryEntry
+import com.example.network.AdCampaignDto
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -35,6 +38,7 @@ class MovieOrbitViewModel(
 ) : ViewModel() {
 
   val movies: StateFlow<List<Movie>> = repository.movies
+  val recommendedMovies: StateFlow<List<Movie>> = repository.recommendedMovies
   val favorites: StateFlow<List<Movie>> = repository.movies
     .map { list -> list.filter { it.isFavorite } }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -44,6 +48,11 @@ class MovieOrbitViewModel(
   val hasUnreadNotifications: StateFlow<Boolean> = repository.notifications
     .map { list -> list.any { it.isUnread } }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+  val downloads: StateFlow<List<DownloadRecord>> = repository.downloads
+  val activeAds: StateFlow<List<AdCampaignDto>> = repository.activeAds
+  val pendingSyncCount: StateFlow<Int> = repository.pendingSyncCount
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
   val userProfile: StateFlow<UserProfile> = repository.userProfile
   val personalChannel: StateFlow<PersonalChannelInfo> = repository.personalChannel
@@ -64,6 +73,12 @@ class MovieOrbitViewModel(
   private val _telegramAuthState = MutableStateFlow(TelegramAuthUiState.DEFAULT)
   val telegramAuthState: StateFlow<TelegramAuthUiState> = _telegramAuthState.asStateFlow()
 
+  private val _pendingExternalUri = MutableSharedFlow<String>(extraBufferCapacity = 2)
+  val pendingExternalUri: SharedFlow<String> = _pendingExternalUri.asSharedFlow()
+
+  private val _activePairingNonce = MutableStateFlow<String?>(null)
+  val activePairingNonce: StateFlow<String?> = _activePairingNonce.asStateFlow()
+
   private val _searchFilterState = MutableStateFlow(SearchFilterState())
   val searchFilterState: StateFlow<SearchFilterState> = _searchFilterState.asStateFlow()
 
@@ -77,13 +92,16 @@ class MovieOrbitViewModel(
   private val _isOffline = MutableStateFlow(false)
   val isOffline: StateFlow<Boolean> = _isOffline.asStateFlow()
 
-  private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+  private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
   val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
   init {
     viewModelScope.launch {
       val savedUrl = sessionStore.apiBaseUrl.first()
-      repository.checkBackendCapabilities(savedUrl)
+      val status = repository.checkBackendCapabilities(savedUrl)
+      if (status.isBackendReachable) {
+        repository.syncCatalogueAndAccount()
+      }
     }
   }
 
@@ -124,10 +142,30 @@ class MovieOrbitViewModel(
             "Telegram backend credentials are not configured yet."
           }
         )
-      } else {
-        // Real /auth/telegram/start challenge-response integration is implemented in Phase 3/4.
+        return@launch
+      }
+
+      val deepLink = repository.startTelegramAuthDeepLink()
+      if (deepLink.isNullOrBlank()) {
         _telegramAuthState.value = TelegramAuthUiState.FAILED
-        _snackbarMessages.tryEmit("Backend reachable. Complete Telegram auth endpoints in Phase 3.")
+        _snackbarMessages.tryEmit("Failed to start Telegram login challenge.")
+      } else {
+        _pendingExternalUri.tryEmit(deepLink)
+      }
+    }
+  }
+
+  fun handleTelegramAuthCallback(params: Map<String, String>, onSignedIn: () -> Unit) {
+    viewModelScope.launch {
+      _telegramAuthState.value = TelegramAuthUiState.LOADING
+      val ok = repository.completeTelegramAuthFromCallback(params)
+      if (ok) {
+        _telegramAuthState.value = TelegramAuthUiState.CONNECTED
+        repository.syncCatalogueAndAccount()
+        onSignedIn()
+      } else {
+        _telegramAuthState.value = TelegramAuthUiState.FAILED
+        _snackbarMessages.tryEmit("Could not verify Telegram login signature.")
       }
     }
   }
@@ -146,8 +184,33 @@ class MovieOrbitViewModel(
       val status = repository.checkBackendCapabilities(url)
       if (!status.isBackendReachable || !status.isTelegramConfigured) {
         _snackbarMessages.tryEmit("Configure MovieOrbit backend & Telegram credentials first.")
+        return@launch
+      }
+      val challenge = repository.requestPersonalChannelChallenge()
+      if (challenge == null) {
+        _snackbarMessages.tryEmit("Sign in with Telegram before setting up your personal channel.")
       } else {
-        _snackbarMessages.tryEmit("MTProto personal channel challenge flow will execute in Phase 4.")
+        _activePairingNonce.value = challenge.pairingNonce
+        _pendingExternalUri.tryEmit(challenge.qrDeepLinkUrl)
+      }
+    }
+  }
+
+  fun verifyPersonalChannelPairing(telegramChannelId: String, onPaired: () -> Unit) {
+    val nonce = _activePairingNonce.value
+    if (nonce.isNullOrBlank() || telegramChannelId.trim().length < 2) {
+      _snackbarMessages.tryEmit("Start the QR setup challenge and enter a valid Telegram channel ID.")
+      return
+    }
+    viewModelScope.launch {
+      val ok = repository.verifyChannelPairing(nonce = nonce, channelId = telegramChannelId.trim())
+      if (ok) {
+        _activePairingNonce.value = null
+        sessionStore.markSetupCompleted(true)
+        _snackbarMessages.tryEmit("Personal MovieOrbit channel connected.")
+        onPaired()
+      } else {
+        _snackbarMessages.tryEmit("Pairing verification failed. Check the channel ID or restart challenge.")
       }
     }
   }
@@ -161,7 +224,10 @@ class MovieOrbitViewModel(
       }
       sessionStore.updateApiBaseUrl(trimmed)
       val status = repository.checkBackendCapabilities(trimmed)
-      _isOffline.value = false
+      _isOffline.value = !status.isBackendReachable
+      if (status.isBackendReachable) {
+        repository.syncCatalogueAndAccount()
+      }
       _snackbarMessages.tryEmit(
         if (status.isBackendReachable) {
           "Connected to MovieOrbit backend."
@@ -178,6 +244,9 @@ class MovieOrbitViewModel(
       val url = sessionStore.apiBaseUrl.first()
       val status = repository.checkBackendCapabilities(url)
       _isOffline.value = !status.isBackendReachable
+      if (status.isBackendReachable) {
+        repository.syncCatalogueAndAccount()
+      }
       _isHomeLoading.value = false
     }
   }
@@ -187,10 +256,8 @@ class MovieOrbitViewModel(
   }
 
   fun saveUserPreferences(prefs: UserPreferences) {
-    viewModelScope.launch {
-      sessionStore.savePreferences(prefs)
-      _snackbarMessages.tryEmit("Preferences saved.")
-    }
+    repository.enqueuePreferencesSync(prefs)
+    _snackbarMessages.tryEmit("Preferences saved.")
   }
 
   fun updateSearchQuery(query: String) {
@@ -230,9 +297,7 @@ class MovieOrbitViewModel(
     _searchFilterState.value = _searchFilterState.value.copy(sortBy = nextSort)
   }
 
-  fun countMatchingMovies(draft: SearchFilterState): Int {
-    return repository.filterMovies(draft).size
-  }
+  fun countMatchingMovies(draft: SearchFilterState): Int = repository.filterMovies(draft).size
 
   fun findMovieById(movieId: String): Movie? = repository.findMovieById(movieId)
 
@@ -245,12 +310,55 @@ class MovieOrbitViewModel(
 
   fun remindMeWhenAvailable(movieId: String) {
     val title = repository.findMovieById(movieId)?.title ?: "Movie"
-    _snackbarMessages.tryEmit("Reminder noted for $title when available in your channel.")
+    _snackbarMessages.tryEmit("Reminder saved for $title when delivered to your channel.")
   }
 
   fun requestDownload(movieId: String) {
-    val title = repository.findMovieById(movieId)?.title ?: "Movie"
-    _snackbarMessages.tryEmit("Offline download for $title will be queued once Telegram media is connected.")
+    val movie = repository.findMovieById(movieId) ?: return
+    viewModelScope.launch {
+      repository.startDownload(movieId = movie.id, title = movie.title)
+      _snackbarMessages.tryEmit("Queued offline download for ${movie.title}.")
+    }
+  }
+
+  fun cancelOrRemoveDownload(movieId: String) {
+    viewModelScope.launch {
+      repository.cancelDownload(movieId)
+      _snackbarMessages.tryEmit("Download removed.")
+    }
+  }
+
+  suspend fun resolvePlaybackSource(movieId: String): MovieOrbitRepository.PlaybackSourceInfo =
+    repository.resolvePlaybackSource(movieId)
+
+  suspend fun loadInitialProgressMs(movieId: String): Long =
+    repository.findWatchProgress(movieId)?.watchedPositionMs ?: 0L
+
+  suspend fun loadAdSessionState(movieId: String, sessionId: String): AdSessionState =
+    repository.loadOrCreateAdSessionState(movieId, sessionId)
+
+  suspend fun saveAdSessionState(state: AdSessionState) = repository.saveAdSessionState(state)
+
+  fun saveWatchProgress(movieId: String, positionMs: Long, durationMs: Long, completed: Boolean) {
+    repository.saveWatchProgress(movieId, positionMs, durationMs, completed)
+  }
+
+  fun recordAnalyticsEvent(
+    eventType: String,
+    movieId: String,
+    sessionId: String,
+    watchedMs: Long,
+    completionPct: Int,
+  ) {
+    viewModelScope.launch {
+      val analyticsEnabled = sessionStore.userPreferences.first().analyticsConsent
+      if (!analyticsEnabled && eventType == "WATCH_HEARTBEAT") return@launch
+      repository.enqueueAnalyticsEvent(eventType, movieId, sessionId, watchedMs, completionPct)
+    }
+  }
+
+  fun recordAdEvent(campaignId: String, eventType: String, movieId: String, sessionId: String, slotIndex: Int) {
+    repository.enqueueAdEvent(campaignId, eventType, movieId, sessionId, slotIndex)
   }
 
   fun markAllNotificationsRead() {
@@ -276,6 +384,14 @@ class MovieOrbitViewModel(
       repository.signOut()
       _telegramAuthState.value = TelegramAuthUiState.DEFAULT
       _snackbarMessages.tryEmit("Signed out from MovieOrbit.")
+    }
+  }
+
+  fun deleteAccount() {
+    viewModelScope.launch {
+      repository.deleteAccount()
+      _telegramAuthState.value = TelegramAuthUiState.DEFAULT
+      _snackbarMessages.tryEmit("Your MovieOrbit account and local data were deleted.")
     }
   }
 

@@ -56,8 +56,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.DownloadRecord
+import com.example.model.DownloadStatus
 import com.example.model.Movie
 import com.example.model.MovieAvailability
+import com.example.network.AdCampaignDto
+import com.example.ui.components.MovieOrbitAdBannerCard
 import com.example.ui.components.MovieOrbitEmptyState
 import com.example.ui.components.MovieOrbitPrimaryButton
 import com.example.ui.components.MovieOrbitSecondaryButton
@@ -80,9 +84,14 @@ import java.util.Locale
 fun MovieDetailsScreen(
   movie: Movie?,
   relatedMovies: List<Movie>,
+  downloadRecord: DownloadRecord? = null,
+  bannerAd: AdCampaignDto? = null,
+  onAdImpression: (AdCampaignDto) -> Unit = {},
+  onAdClick: (AdCampaignDto) -> Unit = {},
   onBackClick: () -> Unit,
   onPlayClick: (String) -> Unit,
   onDownloadClick: (String) -> Unit,
+  onCancelDownloadClick: (String) -> Unit = {},
   onFavoriteToggle: (String) -> Unit,
   onRemindMeClick: (String) -> Unit,
   onRelatedMovieClick: (String) -> Unit,
@@ -295,7 +304,7 @@ fun MovieDetailsScreen(
         )
       } else {
         MovieOrbitPrimaryButton(
-          text = "Play movie",
+          text = if (downloadRecord?.status == DownloadStatus.COMPLETED) "Play offline" else "Play movie",
           onClick = { onPlayClick(movie.id) },
           leadingIcon = {
             Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MoBackground, modifier = Modifier.size(20.dp))
@@ -305,14 +314,42 @@ fun MovieDetailsScreen(
             .testTag("play_movie_button"),
         )
         Spacer(modifier = Modifier.height(10.dp))
-        MovieOrbitSecondaryButton(
-          text = "Download for offline",
-          onClick = { onDownloadClick(movie.id) },
-          leadingIcon = {
-            Icon(Icons.Filled.Download, contentDescription = null, tint = MoTextPrimary, modifier = Modifier.size(18.dp))
-          },
-          modifier = Modifier.fillMaxWidth(),
-        )
+        when (downloadRecord?.status) {
+          DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+            MovieOrbitSecondaryButton(
+              text = "Downloading ${downloadRecord.progressPercent}% · Tap to cancel",
+              onClick = { onCancelDownloadClick(movie.id) },
+              leadingIcon = {
+                Icon(Icons.Filled.Download, contentDescription = null, tint = MoOrangePrimary, modifier = Modifier.size(18.dp))
+              },
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+          DownloadStatus.COMPLETED -> {
+            MovieOrbitSecondaryButton(
+              text = "Downloaded offline · Remove",
+              onClick = { onCancelDownloadClick(movie.id) },
+              leadingIcon = {
+                Icon(Icons.Filled.Download, contentDescription = null, tint = MoOrangePrimary, modifier = Modifier.size(18.dp))
+              },
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+          else -> {
+            MovieOrbitSecondaryButton(
+              text = if (downloadRecord?.status == DownloadStatus.FAILED || downloadRecord?.status == DownloadStatus.PAUSED) {
+                "Resume download"
+              } else {
+                "Download for offline"
+              },
+              onClick = { onDownloadClick(movie.id) },
+              leadingIcon = {
+                Icon(Icons.Filled.Download, contentDescription = null, tint = MoTextPrimary, modifier = Modifier.size(18.dp))
+              },
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        }
       }
 
       Spacer(modifier = Modifier.height(10.dp))
@@ -389,6 +426,16 @@ fun MovieDetailsScreen(
             }
           }
         }
+      }
+
+      if (bannerAd != null) {
+        Spacer(modifier = Modifier.height(18.dp))
+        MovieOrbitAdBannerCard(
+          campaign = bannerAd,
+          movieId = movie.id,
+          onImpression = onAdImpression,
+          onClickAd = onAdClick,
+        )
       }
 
       if (relatedMovies.isNotEmpty()) {

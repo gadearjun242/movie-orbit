@@ -1,34 +1,50 @@
-import React, { useEffect, useState } from 'react';
-import { fetchBackendReadiness } from './api/client.js';
+import React, { useCallback, useEffect, useState } from 'react';
+import { adminApi, setAdminToken } from './api/client.js';
+import AdminLoginPanel from './components/AdminLoginPanel.jsx';
+import OverviewPanel from './components/OverviewPanel.jsx';
+import MoviesCatalogPanel from './components/MoviesCatalogPanel.jsx';
+import IngestionAndDeliveriesPanel from './components/IngestionAndDeliveriesPanel.jsx';
+import AdsAndNotificationsPanel from './components/AdsAndNotificationsPanel.jsx';
+import UsersAuditPanel from './components/UsersAuditPanel.jsx';
 
 const NAV_ITEMS = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'catalogue', label: 'Movies & Drafts' },
+  { id: 'overview', label: 'Overview & Analytics' },
+  { id: 'catalogue', label: 'Movies & TMDB' },
   { id: 'ingestion', label: 'Telegram Ingestion' },
   { id: 'deliveries', label: 'Channel Deliveries' },
   { id: 'ads', label: 'Ad Campaigns' },
-  { id: 'notifications', label: 'Notifications' },
-  { id: 'analytics', label: 'Analytics' },
-  { id: 'settings', label: 'System & Roles' }
+  { id: 'notifications', label: 'Push Notifications' },
+  { id: 'users', label: 'Users & Audit Logs' }
 ];
 
 export default function App() {
   const [activeNav, setActiveNav] = useState('overview');
   const [readiness, setReadiness] = useState(null);
-  const [readinessError, setReadinessError] = useState('');
+  const [authStatus, setAuthStatus] = useState({ claimRequired: false });
+  const [adminUser, setAdminUser] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [errorBanner, setErrorBanner] = useState('');
+
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+
+  const [overview, setOverview] = useState(null);
+  const [movies, setMovies] = useState([]);
+  const [assets, setAssets] = useState([]);
+  const [deliveries, setDeliveries] = useState([]);
+  const [ads, setAds] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
 
   useEffect(() => {
     let cancelled = false;
-    fetchBackendReadiness()
-      .then((data) => {
-        if (!cancelled) {
-          setReadiness(data);
-          setReadinessError('');
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setReadinessError('Backend API is not running locally yet. Start backend on port 3000.');
+    Promise.all([adminApi.fetchReadiness().catch(() => null), adminApi.getAuthStatus().catch(() => ({ claimRequired: false }))])
+      .then(([ready, status]) => {
+        if (cancelled) return;
+        if (ready) setReadiness(ready);
+        if (status) setAuthStatus(status);
+        if (!ready) {
+          setErrorBanner('Backend API is not reachable. Start Node.js API on port 3000.');
         }
       });
     return () => {
@@ -36,7 +52,60 @@ export default function App() {
     };
   }, []);
 
-  const integrations = readiness?.integrations || {};
+  const refreshAllData = useCallback(async () => {
+    if (!adminUser) return;
+    setLoading(true);
+    setErrorBanner('');
+    try {
+      const [ov, mv, asRes, delRes, adRes, uRes, logRes] = await Promise.all([
+        adminApi.getOverview(fromDate, toDate),
+        adminApi.listMovies(),
+        adminApi.listAssets(),
+        adminApi.listDeliveries(),
+        adminApi.listAds(),
+        adminApi.listUsers(),
+        adminApi.listAuditLogs()
+      ]);
+      setOverview(ov);
+      setMovies(mv.movies || []);
+      setAssets(asRes.assets || []);
+      setDeliveries(delRes.deliveries || []);
+      setAds(adRes.campaigns || []);
+      setUsers(uRes.users || []);
+      setAuditLogs(logRes.logs || []);
+    } catch (err) {
+      setErrorBanner(err.message || 'Failed to sync dashboard data.');
+    } finally {
+      setLoading(false);
+    }
+  }, [adminUser, fromDate, toDate]);
+
+  useEffect(() => {
+    if (adminUser) {
+      refreshAllData();
+    }
+  }, [adminUser, refreshAllData]);
+
+  function handleLogout() {
+    setAdminToken('');
+    setAdminUser(null);
+    setOverview(null);
+    setMovies([]);
+    setAssets([]);
+    setDeliveries([]);
+    setAds([]);
+    setUsers([]);
+    setAuditLogs([]);
+  }
+
+  if (!adminUser) {
+    return (
+      <AdminLoginPanel
+        claimRequired={authStatus.claimRequired}
+        onAuthenticated={(admin) => setAdminUser(admin)}
+      />
+    );
+  }
 
   return (
     <div className="admin-shell">
@@ -60,20 +129,27 @@ export default function App() {
             </button>
           ))}
         </nav>
+
+        <div style={{ marginTop: 'auto', paddingTop: 16 }}>
+          <button type="button" className="btn-secondary" style={{ width: '100%' }} onClick={handleLogout}>
+            Sign Out ({adminUser.role})
+          </button>
+        </div>
       </aside>
 
       <main className="admin-main">
         <header className="topbar">
           <div>
             <h1>{NAV_ITEMS.find((i) => i.id === activeNav)?.label}</h1>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-              MongoDB-backed control plane · Telegram MTProto credentials remain server-side only
+            <p className="muted-copy">
+              MongoDB control plane · Telegram MTProto credentials remain server-side only
             </p>
           </div>
-          <div>
+          <div className="action-row">
+            {loading && <span className="pill warning">Syncing...</span>}
             {readiness ? (
               <span className={`pill ${readiness.status === 'ready' ? 'success' : 'warning'}`}>
-                {readiness.status === 'ready' ? 'API Connected' : 'API Degraded'}
+                {readiness.status === 'ready' ? 'API Ready' : 'API Degraded'}
               </span>
             ) : (
               <span className="pill warning">API Offline</span>
@@ -81,78 +157,44 @@ export default function App() {
           </div>
         </header>
 
-        {readinessError && (
-          <div className="card" role="status">
-            <strong>Backend Connection Pending</strong>
-            <p style={{ color: 'var(--text-secondary)', marginTop: 6 }}>{readinessError}</p>
+        {errorBanner && (
+          <div className="card alert error" role="alert">
+            {errorBanner}
           </div>
         )}
 
-        <section className="kpi-grid" aria-label="Catalogue Summary">
-          <div className="card">
-            <div className="kpi-label">Published Movies</div>
-            <div className="kpi-value">0</div>
-          </div>
-          <div className="card">
-            <div className="kpi-label">Ingestion Drafts</div>
-            <div className="kpi-value">0</div>
-          </div>
-          <div className="card">
-            <div className="kpi-label">Linked Personal Channels</div>
-            <div className="kpi-value">0</div>
-          </div>
-          <div className="card">
-            <div className="kpi-label">Active Ad Campaigns</div>
-            <div className="kpi-value">0</div>
-          </div>
-        </section>
+        {activeNav === 'overview' && (
+          <OverviewPanel
+            overview={overview}
+            readiness={readiness}
+            fromDate={fromDate}
+            toDate={toDate}
+            onFromChange={setFromDate}
+            onToChange={setToDate}
+            onRefresh={refreshAllData}
+            onNavigate={setActiveNav}
+          />
+        )}
 
-        <section className="card empty-state">
-          <h2>Zero Movies Configured Yet</h2>
-          <p>
-            MovieOrbit starts cleanly with zero fake catalogue records. Configure MongoDB,
-            backend-only Telegram credentials, and TMDB in <code>backend/.env</code> to begin
-            ingesting authorized titles.
-          </p>
-          <div style={{ display: 'flex', gap: 12, marginTop: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn-primary" onClick={() => setActiveNav('ingestion')}>
-              Configure Telegram Source
-            </button>
-            <button type="button" className="btn-secondary" onClick={() => setActiveNav('settings')}>
-              View System Health
-            </button>
-          </div>
-        </section>
+        {activeNav === 'catalogue' && <MoviesCatalogPanel movies={movies} onRefresh={refreshAllData} />}
 
-        <section className="card">
-          <h3>Phase 1 Setup Checklist</h3>
-          <ul className="checklist">
-            <li>
-              <span>MongoDB Connection (`MONGODB_URI`)</span>
-              <span className={`pill ${readiness?.database?.connected ? 'success' : 'warning'}`}>
-                {readiness?.database?.connected ? 'Connected' : 'Pending'}
-              </span>
-            </li>
-            <li>
-              <span>Backend-Only Telegram MTProto (`TELEGRAM_API_ID` / `API_HASH`)</span>
-              <span className={`pill ${integrations.telegramMtprotoBackendOnly ? 'success' : 'warning'}`}>
-                {integrations.telegramMtprotoBackendOnly ? 'Configured' : 'Pending'}
-              </span>
-            </li>
-            <li>
-              <span>Telegram Bot & Webhook (`TELEGRAM_BOT_TOKEN`)</span>
-              <span className={`pill ${integrations.telegramBotWebhook ? 'success' : 'warning'}`}>
-                {integrations.telegramBotWebhook ? 'Configured' : 'Pending'}
-              </span>
-            </li>
-            <li>
-              <span>TMDB Metadata Provider (`TMDB_API_KEY`)</span>
-              <span className={`pill ${integrations.tmdbMetadata ? 'success' : 'warning'}`}>
-                {integrations.tmdbMetadata ? 'Configured' : 'Pending'}
-              </span>
-            </li>
-          </ul>
-        </section>
+        {(activeNav === 'ingestion' || activeNav === 'deliveries') && (
+          <IngestionAndDeliveriesPanel
+            assets={assets}
+            movies={movies}
+            deliveries={deliveries}
+            mode={activeNav}
+            onRefresh={refreshAllData}
+          />
+        )}
+
+        {(activeNav === 'ads' || activeNav === 'notifications') && (
+          <AdsAndNotificationsPanel ads={ads} movies={movies} mode={activeNav} onRefresh={refreshAllData} />
+        )}
+
+        {activeNav === 'users' && (
+          <UsersAuditPanel users={users} auditLogs={auditLogs} currentAdmin={adminUser} />
+        )}
       </main>
     </div>
   );

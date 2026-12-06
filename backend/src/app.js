@@ -5,10 +5,12 @@ import { requestLoggerMiddleware } from './middleware/requestLogger.js';
 import { buildSecurityMiddleware } from './middleware/security.js';
 import { createApiV1Router } from './routes/api.v1.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
+import { createMongoStore } from './services/dataStore.js';
 
-export function createApp(env) {
+export function createApp(env, options = {}) {
   const app = express();
-  const { helmetMiddleware, corsMiddleware, apiLimiter } = buildSecurityMiddleware(env);
+  const store = options.store || createMongoStore();
+  const { helmetMiddleware, corsMiddleware, apiLimiter, authLimiter } = buildSecurityMiddleware(env);
 
   app.disable('x-powered-by');
   app.use(requestLoggerMiddleware);
@@ -18,7 +20,7 @@ export function createApp(env) {
   app.use(express.json({ limit: '1mb' }));
 
   app.use(createHealthRouter(env));
-  app.use('/api/v1', apiLimiter, createApiV1Router(env));
+  app.use('/api/v1', apiLimiter, createApiV1Router(env, store, authLimiter));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -61,6 +61,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.model.DownloadRecord
+import com.example.model.DownloadStatus
 import com.example.model.Movie
 import com.example.model.PersonalChannelInfo
 import com.example.model.PersonalChannelState
@@ -386,9 +388,11 @@ private fun ProfileMenuRow(
 @Composable
 fun WatchHistoryScreen(
   history: List<WatchHistoryEntry>,
+  downloads: List<DownloadRecord> = emptyList(),
   onBackClick: () -> Unit,
   onMovieClick: (String) -> Unit,
   onResumeClick: (String) -> Unit,
+  onCancelDownload: (String) -> Unit = {},
   onClearHistory: () -> Unit,
   onDiscoverClick: () -> Unit,
 ) {
@@ -411,12 +415,12 @@ fun WatchHistoryScreen(
       onTrailingActionClick = { showClearDialog = true },
     )
 
-    if (history.isEmpty()) {
+    if (history.isEmpty() && downloads.isEmpty()) {
       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         MovieOrbitEmptyState(
           icon = Icons.Filled.History,
           title = "No watch history yet",
-          subtitle = "Movies you start watching will appear here so you can pick up right where you left off.",
+          subtitle = "Movies you start watching or download for offline viewing will appear here.",
           primaryCtaLabel = "Explore movies",
           onPrimaryCtaClick = onDiscoverClick,
         )
@@ -426,6 +430,55 @@ fun WatchHistoryScreen(
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
+        if (downloads.isNotEmpty()) {
+          item {
+            Text("Offline downloads", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
+          }
+          items(downloads, key = { "dl_${it.movieId}" }) { dl ->
+            Surface(
+              shape = RoundedCornerShape(18.dp),
+              color = MoSurfaceRaised,
+              border = BorderStroke(1.dp, MoBorderSubtle),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Text(dl.title, style = MaterialTheme.typography.titleMedium, color = MoTextPrimary)
+                  val statusText = when (dl.status) {
+                    DownloadStatus.QUEUED -> "Queued for download"
+                    DownloadStatus.DOWNLOADING -> "Downloading · ${dl.progressPercent}%"
+                    DownloadStatus.COMPLETED -> "Ready to watch offline"
+                    DownloadStatus.PAUSED -> "Paused (waiting for Wi-Fi)"
+                    DownloadStatus.FAILED -> "Download interrupted"
+                  }
+                  Text(statusText, style = MaterialTheme.typography.bodySmall, color = MoTextSecondary)
+                  if (dl.status == DownloadStatus.DOWNLOADING || dl.status == DownloadStatus.QUEUED) {
+                    LinearProgressIndicator(
+                      progress = { (dl.progressPercent / 100f).coerceIn(0f, 1f) },
+                      color = MoOrangePrimary,
+                      trackColor = MoSurfaceSecondary,
+                      modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                    )
+                  }
+                }
+                if (dl.status == DownloadStatus.COMPLETED) {
+                  MovieOrbitPrimaryButton(
+                    text = "Play",
+                    onClick = { onResumeClick(dl.movieId) },
+                    modifier = Modifier.height(40.dp),
+                  )
+                }
+                androidx.compose.material3.IconButton(onClick = { onCancelDownload(dl.movieId) }) {
+                  Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove download", tint = MoTextSecondary)
+                }
+              }
+            }
+          }
+        }
         if (inProgress != null) {
           item {
             Text("Continue watching", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)

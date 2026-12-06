@@ -4,16 +4,16 @@ MovieOrbit is an offline-first Android movie discovery and streaming platform ba
 
 ## Architecture Overview
 
-- **Android Client (`app/`)**: Native Android application built with Jetpack Compose, Material 3, Room, DataStore, Android Keystore (`DeviceCryptoVault`), WorkManager, AndroidX Media3/ExoPlayer, and Firebase Cloud Messaging.
-- **Node.js REST API (`backend/src/app.js`)**: Stateless Express API (`/api/v1`) with Helmet security headers, strict CORS allowlist, Zod schema validation, rate limiting, PII-redacted structured logs, and MongoDB readiness checks. Designed for short-lived serverless deployment (e.g. Vercel).
-- **Background Worker (`backend/src/worker.js`)**: Long-running worker process for Telegram source-channel ingestion fan-out, daily TMDB metadata refresh, FCM batch delivery, and analytics aggregation.
-- **Admin Web Dashboard (`admin-web/`)**: Responsive React + Vite web portal styled in MovieOrbit dark charcoal (`#0D1117`) and orange (`#FF3D00`).
+- **Android Client (`app/`)**: Native Android application built with Jetpack Compose, Material 3, Room (`MovieOrbitDatabase`), DataStore, Android Keystore (`DeviceCryptoVault`), WorkManager (`SyncOutboxWorker`, `MovieDownloadWorker`), AndroidX Media3/ExoPlayer (`Media3PlaybackManager`), custom `AdPlaybackScheduler`, and Firebase Cloud Messaging (`MovieOrbitMessagingService`).
+- **Node.js REST API (`backend/src/app.js`)**: Stateless Express API (`/api/v1`) with Helmet security headers, strict CORS allowlist, Zod validation, rate limiting, PII-redacted structured logs, authenticated Byte-Range streaming proxy (`/api/v1/movies/:id/stream`), and MongoDB readiness checks.
+- **Background Worker (`backend/src/worker.js`)**: Long-running worker process for Telegram delivery fan-out (`retry_after` flood-wait safe), 24h TMDB metadata refreshes (preserving `adminApproved` edits), FCM push notifications, and analytics rollups.
+- **Admin Web Dashboard (`admin-web/`)**: Responsive React + Vite control plane styled in MovieOrbit dark charcoal (`#0D1117`) and orange (`#FF3D00`) with in-memory JWT storage, TMDB search/import, Telegram ingestion matching, personal-channel delivery triggers, custom ad campaign scheduling, analytics charts, and push notification dispatch.
 
 ## Critical Security Model: Backend-Only Telegram API Credentials
 
 - **`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` live strictly in `backend/.env`** and are **never** compiled into or persisted on Android devices.
 - **`TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`** are strictly server-only secrets.
-- **On-Device Encrypted Session Storage**: User authentication tokens and device-bound Telegram session envelopes are encrypted on the Android device using **Android Keystore (`AES/GCM/NoPadding`, 256-bit key)** via `DeviceCryptoVault` and stored in app-private DataStore.
+- **On-Device Encrypted Session Storage**: User authentication tokens and device-bound Telegram session envelopes are encrypted on Android using **Android Keystore (`AES/GCM/NoPadding`, 256-bit key)** via `DeviceCryptoVault`.
 - **No Fake Password/Code Forms**: MovieOrbit never collects Telegram phone login codes or 2FA passwords in app forms or backend logs.
 
 ## Repository Structure
@@ -21,30 +21,32 @@ MovieOrbit is an offline-first Android movie discovery and streaming platform ba
 - `app/` — Android client (`com.example` namespace, `com.aistudio.movieorbit.mvorbt` applicationId)
 - `backend/` — Node.js + Express + MongoDB (Mongoose) API & worker
 - `admin-web/` — React + Vite responsive Admin Dashboard
-- `docs/` — Detailed architecture, Telegram integration, media pipeline, ads, analytics, security, deployment, and testing guides
+- `docs/` — Detailed architecture, Telegram integration, media pipeline, ads, security, deployment, and testing guides
 
 ## Prerequisites
 
 - Android Studio / JDK 11+ (Gradle 9 / AGP 9.1.1)
 - Node.js 20+ (tested on Node v22)
 - MongoDB 6+ or MongoDB Atlas cluster
-- Optional for production worker queues: Redis
 
-## Quick Start
+## Quick Start & Local Development
 
-### 1. Backend (Node.js + MongoDB)
+### 1. Backend API & Worker (`backend/`)
 
 ```bash
 cd backend
 cp .env.example .env
-# Fill in MONGODB_URI, JWT secrets, and backend-only Telegram secrets
+# Fill in MONGODB_URI, JWT secrets (>=32 chars), and backend-only Telegram credentials
 npm install
 npm run migrate:indexes
+npm run lint
 npm test
 npm run dev
+# In a separate terminal for background deliveries & daily TMDB refresh:
+npm run worker
 ```
 
-### 2. Admin Web Dashboard
+### 2. Admin Web Dashboard (`admin-web/`)
 
 ```bash
 cd admin-web
@@ -53,13 +55,21 @@ npm install
 npm run dev
 ```
 
-### 3. Android App
+First-run admin account setup:
+- Set `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` in `backend/.env`, **OR**
+- Leave them blank and claim the initial `SUPER_ADMIN` account directly on first visit to the Admin Dashboard login screen.
 
-Open the root project in Android Studio or build from the root workspace:
+### 3. Android App (`app/`)
+
+1. (Optional for live FCM push): Place your Firebase `google-services.json` inside `app/` matching `applicationId = "com.aistudio.movieorbit.mvorbt"`. The project builds cleanly without it (`MissingGoogleServicesStrategy.WARN`).
+2. Build & run unit tests from the workspace root:
 
 ```bash
-gradle :app:assembleDebug :app:testDebugUnitTest
+gradle :app:assembleDebug
+gradle :app:testDebugUnitTest --tests "com.example.AdPlaybackSchedulerTest" --tests "com.example.NetworkAndDeepLinkTest" --tests "com.example.PhaseTwoStateTest" --tests "com.example.SecurityBuildConfigTest" --tests "com.example.ExampleUnitTest"
 ```
+
+3. Inside the Android app **Settings -> Backend server**, configure your reachable API URL (defaults to `http://10.0.2.2:3000/api/v1` for the Android Emulator).
 
 ## Environment Variables (`backend/.env.example`)
 
@@ -83,16 +93,28 @@ gradle :app:assembleDebug :app:testDebugUnitTest
 | `ADMIN_BOOTSTRAP_EMAIL` | Setup | Initial admin login email for one-time bootstrap. |
 | `ADMIN_BOOTSTRAP_PASSWORD` | Setup | Initial admin password (rotate after first login). |
 
-## Enable and Manage MovieOrbit Ads
+## Production Deployment (Vercel + Always-On Worker)
 
-1. **Creative Upload**: Upload approved banner images or short MP4 video creatives in Admin -> Ad Campaigns (stored in object storage/CDN, never Vercel disk).
-2. **Campaign Creation**: Configure campaign name, advertiser, HTTPS click-through URL, active date window, priority weight, and target genres/languages.
-3. **Supported Placements**: Home banner, Browse/Search card, Pre-roll (before content), and Mid-roll.
-4. **Mid-Roll Rules & Skip Delay**: First mid-roll triggers at **10:00 of movie content time**, maximum **3 mid-roll breaks** per playback session, **never in the final 10:00**, minimum **12:00** spacing, and **no seek-bypass**. Skip action appears after the configured `skipAfterSeconds` delay.
-5. **Global & Campaign Toggles**: Pause individual campaigns or disable ads globally from Admin -> System & Feature Flags.
-6. **Optional CDN Variables**: Set `AD_ASSET_BUCKET` and `AD_ASSET_BASE_URL` in `backend/.env`.
-7. **Zero-Ad Behavior**: When no ad provider or active campaign is configured, `/api/v1/ads/decision` returns no breaks and the Media3 player starts movie playback immediately with zero errors.
-8. **Future 3rd-Party Provider Integration**: Implement the `AdDecisionProvider` interface in the Android playback module and backend `ads` service without modifying player UI code.
+- **Vercel (Stateless API + Admin Web)**: Deploy `backend/src/app.js` and `admin-web/dist/`. Short-lived HTTP endpoints and Telegram webhook ingestion fit within serverless execution limits. Trigger scheduled TMDB refreshes via `POST /api/v1/system/cron/tmdb-refresh` with `CRON_SECRET` if running without the worker loop. Note: Vercel Hobby prohibits commercial monetization.
+- **Always-On Worker (Railway / Fly.io / VPS)**: Run `node src/worker.js` to execute Telegram channel delivery fan-out, handle Telegram flood-wait backoffs, and maintain 24h metadata sync.
+
+## Custom Advertisement System & Ad Provider Integration
+
+1. **Placements Supported**: `BANNER_HOME`, `BANNER_DETAILS`, `VIDEO_PREROLL`, and `VIDEO_MIDROLL`.
+2. **Playback Mid-Roll Rules (`com.example.ads.AdPlaybackScheduler`)**:
+   - Maximum **1 pre-roll** at content start (`<= 1.5s`).
+   - First mid-roll eligible at **10:00 of movie content time**.
+   - Minimum **12:00** spacing between mid-rolls; maximum **3 mid-rolls** per playback session.
+   - **Never** triggers in the final **10:00** of runtime.
+   - Room-backed `AdSessionStateEntity` prevents replaying ads after buffering, backward/forward seeks, or app restarts.
+3. **Zero-Ad Resilience**: When no campaigns are active, `/api/v1/ads/eligible` returns `ads: []` and playback proceeds with zero ads and zero UI placeholders.
+4. **Integrating an Alternative Ad Provider**: Implement `com.example.ads.AdDecisionProvider` in the Android client (and optionally adapt `/api/v1/ads/eligible` in `backend/src/routes/ads.routes.js`) without modifying `MoviePlayerScreen.kt`.
+
+## Common Troubleshooting
+
+- **Backend returns HTTP 503 on `/ready`**: Verify `MONGODB_URI` is set and reachable, and check firewall IP allowlists in MongoDB Atlas.
+- **Bot cannot stream files > 20 MB**: Standard Telegram Bot API `getFile` enforces a 20 MB download cap; configure MTProto streaming or object storage CDN for larger feature films.
+- **Admin login loses session on full page reload**: Intentional security control—admin JWTs are kept strictly in React memory (`admin-web/src/api/client.js`) and never persisted to `localStorage`.
 
 ## TMDB Attribution
 
