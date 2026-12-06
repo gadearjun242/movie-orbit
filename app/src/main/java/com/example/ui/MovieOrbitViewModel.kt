@@ -19,6 +19,11 @@ import com.example.model.UserPreferences
 import com.example.model.UserProfile
 import com.example.model.WatchHistoryEntry
 import com.example.network.AdCampaignDto
+import com.example.telegram.TdlibAuthStage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,6 +36,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MovieOrbitViewModel(
   private val repository: MovieOrbitRepository,
@@ -57,6 +63,7 @@ class MovieOrbitViewModel(
   val userProfile: StateFlow<UserProfile> = repository.userProfile
   val personalChannel: StateFlow<PersonalChannelInfo> = repository.personalChannel
   val backendStatus: StateFlow<BackendConnectionConfig> = repository.backendStatus
+  val tdlibAuthStage: StateFlow<TdlibAuthStage> = repository.tdlibAuthStage
 
   val userPreferences: StateFlow<UserPreferences> = sessionStore.userPreferences
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
@@ -95,14 +102,36 @@ class MovieOrbitViewModel(
   private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
   val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
-  init {
-    viewModelScope.launch {
-      val savedUrl = sessionStore.apiBaseUrl.first()
-      val status = repository.checkBackendCapabilities(savedUrl)
-      if (status.isBackendReachable) {
-        repository.syncCatalogueAndAccount()
+  private val startupHydrationJob: Job = viewModelScope.launch {
+    hydrateInitialData()
+  }
+
+  private suspend fun hydrateInitialData() {
+    val savedUrl = sessionStore.apiBaseUrl.first()
+    val status = repository.checkBackendCapabilities(savedUrl)
+    _isOffline.value = !status.isBackendReachable
+    if (status.isBackendReachable) {
+      repository.syncCatalogueAndAccount()
+    }
+  }
+
+  /**
+   * Holds the splash screen for at least 3 seconds and until initial user/catalogue
+   * hydration finishes (bounded at 8s so offline startups never hang).
+   */
+  suspend fun awaitStartupHydration() = coroutineScope {
+    val minSplash = async { delay(3_000L) }
+    val dataSync = async {
+      withTimeoutOrNull(8_000L) {
+        if (startupHydrationJob.isActive) {
+          startupHydrationJob.join()
+        } else {
+          hydrateInitialData()
+        }
       }
     }
+    minSplash.await()
+    dataSync.await()
   }
 
   suspend fun resolveStartRouteAfterSplash(): String {
@@ -137,9 +166,9 @@ class MovieOrbitViewModel(
         _telegramAuthState.value = TelegramAuthUiState.FAILED
         _snackbarMessages.tryEmit(
           if (!status.isBackendReachable) {
-            "Backend unreachable at ${status.apiBaseUrl}. Configure server in Settings."
+            "Unable to reach MovieOrbit services. Check your connection or server settings."
           } else {
-            "Telegram backend credentials are not configured yet."
+            "Telegram sign-in is not ready yet. Please try again shortly."
           }
         )
         return@launch
@@ -148,7 +177,7 @@ class MovieOrbitViewModel(
       val deepLink = repository.startTelegramAuthDeepLink()
       if (deepLink.isNullOrBlank()) {
         _telegramAuthState.value = TelegramAuthUiState.FAILED
-        _snackbarMessages.tryEmit("Failed to start Telegram login challenge.")
+        _snackbarMessages.tryEmit("Could not start Telegram sign-in. Please try again.")
       } else {
         _pendingExternalUri.tryEmit(deepLink)
       }
@@ -183,7 +212,7 @@ class MovieOrbitViewModel(
       val url = sessionStore.apiBaseUrl.first()
       val status = repository.checkBackendCapabilities(url)
       if (!status.isBackendReachable || !status.isTelegramConfigured) {
-        _snackbarMessages.tryEmit("Configure MovieOrbit backend & Telegram credentials first.")
+        _snackbarMessages.tryEmit("Connect to MovieOrbit services first before creating your channel.")
         return@launch
       }
       val challenge = repository.requestPersonalChannelChallenge()
@@ -215,11 +244,73 @@ class MovieOrbitViewModel(
     }
   }
 
+  fun initializeTdlibDeviceSession(apiIdInput: String? = null, apiHashInput: String? = null) {
+    viewModelScope.launch {
+      val parsedId = apiIdInput?.trim()?.toIntOrNull()
+      val cleanHash = apiHashInput?.trim()?.takeIf { it.isNotBlank() }
+      val ok = repository.ensureTdlibInitialized(parsedId, cleanHash)
+      if (!ok) {
+        _snackbarMessages.tryEmit("Connect to MovieOrbit or enter your Telegram app credentials to enable direct playback.")
+      } else {
+        _snackbarMessages.tryEmit("Direct channel streaming is ready.")
+      }
+    }
+  }
+
+  fun startTdlibQrAuth() {
+    viewModelScope.launch {
+      if (tdlibAuthStage.value is TdlibAuthStage.Uninitialized) {
+        repository.ensureTdlibInitialized()
+      }
+      repository.tdlibHost.requestQrAuthentication().onFailure { err ->
+        _snackbarMessages.tryEmit(err.message ?: "Unable to open Telegram QR approval.")
+      }
+    }
+  }
+
+  fun submitTdlibPhone(phoneNumber: String) {
+    viewModelScope.launch {
+      repository.tdlibHost.submitPhoneNumber(phoneNumber).onFailure { err ->
+        _snackbarMessages.tryEmit(err.message ?: "Invalid phone number.")
+      }
+    }
+  }
+
+  fun submitTdlibCode(code: String) {
+    viewModelScope.launch {
+      repository.tdlibHost.submitAuthCode(code).onFailure { err ->
+        _snackbarMessages.tryEmit(err.message ?: "Verification code rejected.")
+      }
+    }
+  }
+
+  fun submitTdlibPassword(password: String) {
+    viewModelScope.launch {
+      repository.tdlibHost.submitPassword(password).onFailure { err ->
+        _snackbarMessages.tryEmit(err.message ?: "2FA password incorrect.")
+      }
+    }
+  }
+
+  fun createAndPairChannelViaTdlib(onPaired: () -> Unit = {}) {
+    viewModelScope.launch {
+      val result = repository.autoCreateAndPairPersonalChannelViaTdlib()
+      result.onSuccess {
+        _activePairingNonce.value = null
+        sessionStore.markSetupCompleted(true)
+        _snackbarMessages.tryEmit("Personal channel created and connected.")
+        onPaired()
+      }.onFailure { err ->
+        _snackbarMessages.tryEmit(err.message ?: "Could not create your personal channel right now.")
+      }
+    }
+  }
+
   fun updateBackendUrl(newUrl: String) {
     viewModelScope.launch {
       val trimmed = newUrl.trim()
       if (trimmed.isEmpty()) {
-        _snackbarMessages.tryEmit("Please enter a valid backend URL.")
+        _snackbarMessages.tryEmit("Please enter a valid server address.")
         return@launch
       }
       sessionStore.updateApiBaseUrl(trimmed)
@@ -230,9 +321,9 @@ class MovieOrbitViewModel(
       }
       _snackbarMessages.tryEmit(
         if (status.isBackendReachable) {
-          "Connected to MovieOrbit backend."
+          "Connected to MovieOrbit."
         } else {
-          "Could not reach $trimmed"
+          "Could not connect to that server address."
         }
       )
     }

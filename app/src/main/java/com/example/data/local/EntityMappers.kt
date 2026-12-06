@@ -47,6 +47,8 @@ object EntityMappers {
       isFeatured = isFeatured,
       castJson = castArray.toString(),
       director = director,
+      telegramChannelId = telegramChannelId,
+      deliveredMessageId = deliveredMessageId,
     )
   }
 
@@ -95,6 +97,8 @@ object EntityMappers {
       isFeatured = isFeatured,
       cast = parsedCast,
       director = director,
+      telegramChannelId = telegramChannelId,
+      deliveredMessageId = deliveredMessageId,
     )
   }
 

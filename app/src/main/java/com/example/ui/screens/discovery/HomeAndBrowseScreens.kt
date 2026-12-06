@@ -131,11 +131,11 @@ fun HomeScreen(
               "Connect MovieOrbit to start"
             },
             subtitle = if (backendStatus.isBackendReachable) {
-              "Your MovieOrbit server is online. Movies published by the admin will appear here and sync to your personal Telegram channel."
+              "You're connected to MovieOrbit. New releases and curated films will appear here as they are added."
             } else {
-              "Your catalogue starts empty until a backend server and personal Telegram channel are configured."
+              "Connect to MovieOrbit in Settings and link your Telegram account to start discovering and watching movies."
             },
-            primaryCtaLabel = "Configure connection",
+            primaryCtaLabel = "Open settings",
             onPrimaryCtaClick = onOpenSettingsClick,
             secondaryCtaLabel = "Browse filters",
             onSecondaryCtaClick = onSeeAllMoviesClick,

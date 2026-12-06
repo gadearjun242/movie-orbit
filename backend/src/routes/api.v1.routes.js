@@ -22,7 +22,9 @@ export function createApiV1Router(env, store, authLimiter) {
     res.status(200).json({
       apiVersion: 'v1',
       database: 'mongodb',
-      telegramFlow: 'personal_channel_backend_mtproto',
+      telegramFlow: 'personal_channel_tdlib_direct',
+      tdlibDirectStreaming: diagnostics.telegramMtprotoConfigured,
+      maxDirectStreamBytes: 2147483648,
       deviceStoresApiCredentials: false,
       catalogReady: diagnostics.mongoConfigured,
       adsEnabled: diagnostics.adsCdnConfigured,

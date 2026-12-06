@@ -169,6 +169,23 @@ test('Personal Telegram channel requires explicit consent, single-use nonce, and
     });
     assert.equal(goodHook.status, 200);
     assert.equal((await goodHook.json()).ingested, true);
+
+    const anonTdlibParams = await fetch(`${baseUrl}/api/v1/telegram/tdlib-params`);
+    assert.equal(anonTdlibParams.status, 401);
+
+    const authedTdlibParams = await fetch(`${baseUrl}/api/v1/telegram/tdlib-params`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    assert.equal(authedTdlibParams.status, 200);
+    const tdParamsBody = await authedTdlibParams.json();
+    assert.equal(tdParamsBody.configured, true);
+    assert.equal(tdParamsBody.apiId, 998877);
+
+    const capsRes = await fetch(`${baseUrl}/api/v1/system/capabilities`);
+    assert.equal(capsRes.status, 200);
+    const capsBody = await capsRes.json();
+    assert.equal(capsBody.tdlibDirectStreaming, true);
+    assert.equal(capsBody.apiHash, undefined);
   } finally {
     await new Promise((r) => server.close(r));
   }

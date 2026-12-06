@@ -76,9 +76,12 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 @Composable
-fun SplashScreen(onFinished: () -> Unit) {
+fun SplashScreen(
+  awaitStartupHydration: suspend () -> Unit = { delay(3_000L) },
+  onFinished: () -> Unit,
+) {
   LaunchedEffect(Unit) {
-    delay(1100L)
+    awaitStartupHydration()
     onFinished()
   }
 
@@ -169,6 +172,22 @@ fun SplashScreen(onFinished: () -> Unit) {
         .padding(bottom = 12.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        androidx.compose.material3.CircularProgressIndicator(
+          color = MoOrangePrimary,
+          strokeWidth = 2.dp,
+          modifier = Modifier.size(14.dp),
+        )
+        Text(
+          text = "Preparing your library...",
+          style = MaterialTheme.typography.bodySmall,
+          color = MoTextSecondary,
+        )
+      }
+      Spacer(modifier = Modifier.height(12.dp))
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MoOrangePrimary))
         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MoBorderSubtle))

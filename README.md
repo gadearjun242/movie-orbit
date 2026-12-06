@@ -113,7 +113,7 @@ gradle :app:testDebugUnitTest --tests "com.example.AdPlaybackSchedulerTest" --te
 ## Common Troubleshooting
 
 - **Backend returns HTTP 503 on `/ready`**: Verify `MONGODB_URI` is set and reachable, and check firewall IP allowlists in MongoDB Atlas.
-- **Bot cannot stream files > 20 MB**: Standard Telegram Bot API `getFile` enforces a 20 MB download cap; configure MTProto streaming or object storage CDN for larger feature films.
+- **Files up to 2 GB streaming**: Large feature films (up to Telegram's 2 GB free limit) stream directly on-device from your personal Telegram channel using TDLib + Media3 (`TdlibStreamingDataSource`) without hitting the 20 MB Bot API `getFile` limit or proxying bytes through the backend server.
 - **Admin login loses session on full page reload**: Intentional security control—admin JWTs are kept strictly in React memory (`admin-web/src/api/client.js`) and never persisted to `localStorage`.
 
 ## TMDB Attribution

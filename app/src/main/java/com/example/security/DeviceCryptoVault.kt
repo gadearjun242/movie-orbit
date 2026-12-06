@@ -43,6 +43,7 @@ class DeviceCryptoVault(private val context: Context) {
     private val KEY_REFRESH_TOKEN = stringPreferencesKey("enc_refresh_token")
     private val KEY_TG_SESSION_BLOB = stringPreferencesKey("enc_tg_session_blob")
     private val KEY_USER_PROFILE_JSON = stringPreferencesKey("enc_user_profile_json")
+    private val KEY_TDLIB_PARAMS_JSON = stringPreferencesKey("enc_tdlib_params_json")
   }
 
   private fun getOrCreateSecretKey(): SecretKey {
@@ -145,6 +146,30 @@ class DeviceCryptoVault(private val context: Context) {
   suspend fun getUserProfileJson(): String? {
     val encoded = context.encryptedSessionDataStore.data.first()[KEY_USER_PROFILE_JSON] ?: return null
     return decryptString(encoded)
+  }
+
+  suspend fun saveTdlibParams(apiId: Int, apiHash: String) {
+    val payload = org.json.JSONObject().apply {
+      put("apiId", apiId)
+      put("apiHash", apiHash.trim())
+    }.toString()
+    val encrypted = encryptString(payload)
+    context.encryptedSessionDataStore.edit { prefs ->
+      prefs[KEY_TDLIB_PARAMS_JSON] = encrypted
+    }
+  }
+
+  suspend fun getTdlibParams(): Pair<Int, String>? {
+    val encoded = context.encryptedSessionDataStore.data.first()[KEY_TDLIB_PARAMS_JSON] ?: return null
+    val raw = decryptString(encoded) ?: return null
+    return try {
+      val obj = org.json.JSONObject(raw)
+      val id = obj.optInt("apiId", 0)
+      val hash = obj.optString("apiHash", "")
+      if (id > 0 && hash.isNotBlank()) id to hash else null
+    } catch (_: Exception) {
+      null
+    }
   }
 
   suspend fun getOrCreateDeviceId(): String {

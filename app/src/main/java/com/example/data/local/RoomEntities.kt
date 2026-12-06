@@ -24,6 +24,8 @@ data class MovieEntity(
   val isFeatured: Boolean,
   val castJson: String,
   val director: String,
+  val telegramChannelId: String? = null,
+  val deliveredMessageId: Long? = null,
   val updatedAtMs: Long = System.currentTimeMillis(),
 )
 

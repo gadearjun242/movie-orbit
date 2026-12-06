@@ -80,6 +80,7 @@ fun MovieOrbitApp(
   val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
   val personalChannel by viewModel.personalChannel.collectAsStateWithLifecycle()
   val backendStatus by viewModel.backendStatus.collectAsStateWithLifecycle()
+  val tdlibAuthStage by viewModel.tdlibAuthStage.collectAsStateWithLifecycle()
   val userPreferences by viewModel.userPreferences.collectAsStateWithLifecycle()
   val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
   val telegramAuthState by viewModel.telegramAuthState.collectAsStateWithLifecycle()
@@ -188,6 +189,7 @@ fun MovieOrbitApp(
       ) {
         composable(MovieOrbitRoutes.SPLASH) {
           SplashScreen(
+            awaitStartupHydration = { viewModel.awaitStartupHydration() },
             onFinished = {
               scope.launch {
                 val target = viewModel.resolveStartRouteAfterSplash()
@@ -195,7 +197,7 @@ fun MovieOrbitApp(
                   popUpTo(MovieOrbitRoutes.SPLASH) { inclusive = true }
                 }
               }
-            }
+            },
           )
         }
 
@@ -267,6 +269,7 @@ fun MovieOrbitApp(
             channelInfo = personalChannel,
             backendStatus = backendStatus,
             pairingNonce = activePairingNonce,
+            tdlibStage = tdlibAuthStage,
             onBackClick = { navController.popBackStack() },
             onCreatePersonalChannel = { consentAccepted ->
               viewModel.requestPersonalChannelCreation(consentAccepted)
@@ -274,6 +277,18 @@ fun MovieOrbitApp(
             onOpenTelegramLink = { link -> runCatching { uriHandler.openUri(link) } },
             onVerifyPairing = { channelId ->
               viewModel.verifyPersonalChannelPairing(channelId) {
+                navController.navigate(MovieOrbitRoutes.SETUP_COMPLETE) {
+                  popUpTo(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) { inclusive = true }
+                }
+              }
+            },
+            onInitializeTdlib = viewModel::initializeTdlibDeviceSession,
+            onRequestTdlibQr = viewModel::startTdlibQrAuth,
+            onSubmitTdlibPhone = viewModel::submitTdlibPhone,
+            onSubmitTdlibCode = viewModel::submitTdlibCode,
+            onSubmitTdlibPassword = viewModel::submitTdlibPassword,
+            onAutoCreateChannelViaTdlib = {
+              viewModel.createAndPairChannelViaTdlib {
                 navController.navigate(MovieOrbitRoutes.SETUP_COMPLETE) {
                   popUpTo(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) { inclusive = true }
                 }
@@ -508,6 +523,7 @@ fun MovieOrbitApp(
           TelegramAccountScreen(
             profile = userProfile,
             channelInfo = personalChannel,
+            tdlibStage = tdlibAuthStage,
             onBackClick = { navController.popBackStack() },
             onSetupOrReconnectChannel = { navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) },
             onDisconnectChannel = viewModel::disconnectPersonalChannel,
@@ -518,6 +534,13 @@ fun MovieOrbitApp(
                 popUpTo(0) { inclusive = true }
               }
             },
+            onInitializeTdlib = viewModel::initializeTdlibDeviceSession,
+            onRequestTdlibQr = viewModel::startTdlibQrAuth,
+            onOpenTelegramLink = { link -> runCatching { uriHandler.openUri(link) } },
+            onSubmitTdlibPhone = viewModel::submitTdlibPhone,
+            onSubmitTdlibCode = viewModel::submitTdlibCode,
+            onSubmitTdlibPassword = viewModel::submitTdlibPassword,
+            onAutoCreateChannelViaTdlib = { viewModel.createAndPairChannelViaTdlib() },
           )
         }
 

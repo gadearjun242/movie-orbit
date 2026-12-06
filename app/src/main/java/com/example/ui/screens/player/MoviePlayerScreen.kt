@@ -2,6 +2,7 @@ package com.example.ui.screens.player
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -130,6 +131,12 @@ fun MoviePlayerScreen(
   var adElapsedSec by remember { mutableIntStateOf(0) }
 
   var isFullscreen by remember { mutableStateOf(false) }
+
+  BackHandler(enabled = activeAdBreak != null || isFullscreen) {
+    if (activeAdBreak == null && isFullscreen) {
+      isFullscreen = false
+    }
+  }
   var hideControls by remember { mutableStateOf(false) }
   var isMuted by remember { mutableStateOf(false) }
   var subtitlesEnabled by remember { mutableStateOf(true) }
@@ -206,7 +213,7 @@ fun MoviePlayerScreen(
       }
 
       override fun onPlayerError(error: PlaybackException) {
-        errorMessage = error.localizedMessage ?: "Network interruption during playback."
+        errorMessage = "Stream interrupted. Check your connection and try again."
         playerMode = PlayerPreviewMode.ERROR
       }
     }
@@ -328,7 +335,8 @@ fun MoviePlayerScreen(
 
   val title = movie?.title ?: "Movie Player"
   val subtitle = when {
-    playbackSource?.isOfflineFile == true -> "${movie?.releaseYear ?: ""} · Offline Verified MP4"
+    playbackSource?.isOfflineFile == true -> "${movie?.releaseYear ?: ""} · Downloaded for Offline"
+    playbackSource?.isTdlibDirect == true -> "${movie?.releaseYear ?: ""} · Direct Channel Stream"
     movie != null -> "${movie.releaseYear} · Personal Channel Stream"
     else -> "No video source loaded"
   }

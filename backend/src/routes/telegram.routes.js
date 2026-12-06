@@ -113,6 +113,28 @@ export function createTelegramRouter(env, store) {
   });
 
   /**
+   * Returns runtime TDLib client initialization parameters strictly to authenticated MovieOrbit users
+   * over TLS so TELEGRAM_API_ID and TELEGRAM_API_HASH are never baked into Android APK source code.
+   */
+  router.get('/tdlib-params', requireUser, (_req, res, next) => {
+    if (!env.telegramApiId || !env.telegramApiHash) {
+      return next(
+        new ApiError(
+          503,
+          'TELEGRAM_MTPROTO_NOT_CONFIGURED',
+          'TELEGRAM_API_ID and TELEGRAM_API_HASH must be configured on the backend.'
+        )
+      );
+    }
+    return res.status(200).json({
+      configured: true,
+      apiId: env.telegramApiId,
+      apiHash: env.telegramApiHash,
+      botUsername: env.telegramBotUsername ? `@${env.telegramBotUsername.replace(/^@/, '')}` : ''
+    });
+  });
+
+  /**
    * Telegram Bot Webhook: verifies X-Telegram-Bot-Api-Secret-Token using timingSafeEqual,
    * confirms /start <nonce> pairing, and ingests new channel_post videos from source channel.
    */

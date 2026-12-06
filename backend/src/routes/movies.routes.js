@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { optionalUserAuth, requireUserAuth } from '../middleware/auth.js';
 import { ApiError } from '../middleware/errorHandler.js';
 import { computeRecommendations } from '../services/recommendationService.js';
-import { getTelegramBotFileUrl } from '../services/telegramBotService.js';
+import { callTelegramBotApi, getTelegramBotFileUrl } from '../services/telegramBotService.js';
 
 function mapMovieForClient(movie, favSet, deliveryMap) {
   const delivery = deliveryMap.get(movie.publicId);
@@ -35,7 +35,9 @@ function mapMovieForClient(movie, favSet, deliveryMap) {
     isFavorite: favSet.has(movie.publicId),
     isFeatured: Boolean(movie.isFeatured),
     cast: movie.cast || [],
-    director: movie.director || ''
+    director: movie.director || '',
+    telegramChannelId: delivery?.state === 'DELIVERED' ? delivery.telegramChannelId || null : null,
+    deliveredMessageId: delivery?.state === 'DELIVERED' ? delivery.deliveredMessageId || null : null
   };
 }
 
@@ -154,13 +156,48 @@ export function createMoviesRouter(env, store) {
       if (!asset) {
         return next(new ApiError(404, 'ASSET_NOT_FOUND', 'No Telegram media file linked to this movie yet.'));
       }
+      const deliveries = await store.listUserDeliveries(req.user.publicId);
+      let userDelivery = deliveries.find((d) => d.movieId === movie.publicId);
+
+      if ((!userDelivery || userDelivery.state !== 'DELIVERED') && env.telegramBotToken && asset.sourceChatId && asset.sourceMessageId) {
+        const channel = await store.getTelegramChannel(req.user.publicId);
+        if (channel?.status === 'CONNECTED' && channel.telegramChannelId) {
+          try {
+            const copied = await callTelegramBotApi(
+              'copyMessage',
+              {
+                chat_id: channel.telegramChannelId,
+                from_chat_id: asset.sourceChatId,
+                message_id: asset.sourceMessageId,
+                caption: `${movie.title} (${movie.releaseYear || 2025})`
+              },
+              env
+            );
+            userDelivery = await store.upsertDelivery({
+              userId: req.user.publicId,
+              movieId: movie.publicId,
+              assetId: asset.publicId,
+              telegramChannelId: channel.telegramChannelId,
+              state: 'DELIVERED',
+              deliveredMessageId: copied?.message_id || null,
+              lastError: ''
+            });
+          } catch {
+            // Preserve non-blocking manifest fallback when bot copyMessage fails or lacks permission
+          }
+        }
+      }
+
       return res.status(200).json({
         movieId: movie.publicId,
         fileName: asset.fileName || `${movie.publicId}.mp4`,
         mimeType: asset.mimeType || 'video/mp4',
         fileSizeBytes: asset.fileSizeBytes || 0,
         sha256Checksum: asset.sha256Checksum || '',
-        streamUrl: `${env.apiBaseUrl}/movies/${encodeURIComponent(movie.publicId)}/stream`
+        streamUrl: `${env.apiBaseUrl}/movies/${encodeURIComponent(movie.publicId)}/stream`,
+        telegramChannelId: userDelivery?.telegramChannelId || '',
+        deliveredMessageId: Number(userDelivery?.deliveredMessageId || 0),
+        deliveryState: userDelivery?.state || 'CATALOGUE_ONLY'
       });
     } catch (err) {
       return next(err);

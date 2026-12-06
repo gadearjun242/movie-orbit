@@ -36,6 +36,8 @@ data class Movie(
   val isFeatured: Boolean = false,
   val cast: List<CastMember> = emptyList(),
   val director: String = "",
+  val telegramChannelId: String? = null,
+  val deliveredMessageId: Long? = null,
 )
 
 data class WatchHistoryEntry(

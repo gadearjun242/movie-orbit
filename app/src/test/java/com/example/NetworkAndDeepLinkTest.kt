@@ -1,9 +1,11 @@
 package com.example
 
 import com.example.network.MovieOrbitNetworkClient
+import com.example.player.TdlibStreamingDataSource
 import com.example.ui.navigation.MovieOrbitRoutes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,5 +39,18 @@ class NetworkAndDeepLinkTest {
   fun encodesRouteSegmentsSafely() {
     assertEquals("movie_details/mov%20123", MovieOrbitRoutes.movieDetails("mov 123"))
     assertEquals("movie_player/mov_abc", MovieOrbitRoutes.moviePlayer("mov_abc"))
+  }
+
+  @Test
+  fun parsesValidTdlibStreamUriAndRejectsMalformedUris() {
+    assertEquals(
+      -1001987654321L to 42L,
+      TdlibStreamingDataSource.parseChannelAndMessageString("tdlib://channel/-1001987654321/msg/42"),
+    )
+    assertNull(TdlibStreamingDataSource.parseChannelAndMessageString("https://channel/-1001987654321/msg/42"))
+    assertNull(TdlibStreamingDataSource.parseChannelAndMessageString("tdlib://other/-1001987654321/msg/42"))
+    assertNull(TdlibStreamingDataSource.parseChannelAndMessageString("tdlib://channel/notanumber/msg/42"))
+    assertNull(TdlibStreamingDataSource.parseChannelAndMessageString("tdlib://channel/-1001987654321/msg/0"))
+    assertNull(TdlibStreamingDataSource.parseChannelAndMessageString("tdlib://channel/-1001987654321"))
   }
 }

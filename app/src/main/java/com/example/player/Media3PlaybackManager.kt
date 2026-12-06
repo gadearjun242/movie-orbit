@@ -9,11 +9,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.example.telegram.TdlibClientHost
 
 data class SelectableTrackInfo(
   val groupIndex: Int,
@@ -24,11 +28,51 @@ data class SelectableTrackInfo(
 
 /**
  * Factory and helper for MovieOrbit's AndroidX Media3 ExoPlayer instances:
- * - Attaches Authorization Bearer header for authenticated backend HTTP Byte-Range streams.
+ * - Routes tdlib://channel/.../msg/... URIs to TdlibStreamingDataSource for 2 GB user-side streaming.
+ * - Attaches Authorization Bearer header for fallback HTTP Byte-Range streams.
  * - Supports verified local offline MP4 URIs transparently via DefaultDataSource.
  * - Exposes subtitle & audio track controls via DefaultTrackSelector.
  */
 object Media3PlaybackManager {
+
+  @OptIn(UnstableApi::class)
+  private class SchemeDispatchDataSource(
+    private val defaultDelegate: DataSource,
+    private val tdlibDelegate: DataSource,
+  ) : DataSource {
+    private var activeDelegate: DataSource? = null
+
+    override fun addTransferListener(transferListener: TransferListener) {
+      defaultDelegate.addTransferListener(transferListener)
+      tdlibDelegate.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+      val chosen = if (dataSpec.uri.scheme == TdlibStreamingDataSource.SCHEME) {
+        tdlibDelegate
+      } else {
+        defaultDelegate
+      }
+      activeDelegate = chosen
+      return chosen.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+      activeDelegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri? = activeDelegate?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+      activeDelegate?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+      try {
+        activeDelegate?.close()
+      } finally {
+        activeDelegate = null
+      }
+    }
+  }
 
   @OptIn(UnstableApi::class)
   fun createMoviePlayer(
@@ -43,8 +87,15 @@ object Media3PlaybackManager {
     if (!authHeaderValue.isNullOrBlank()) {
       httpFactory.setDefaultRequestProperties(mapOf("Authorization" to authHeaderValue))
     }
-    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-    val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+    val defaultFactory = DefaultDataSource.Factory(context, httpFactory)
+    val tdlibFactory = TdlibStreamingDataSource.Factory(TdlibClientHost.getInstance(context))
+    val combinedFactory = DataSource.Factory {
+      SchemeDispatchDataSource(
+        defaultDelegate = defaultFactory.createDataSource(),
+        tdlibDelegate = tdlibFactory.createDataSource(),
+      )
+    }
+    val mediaSourceFactory = DefaultMediaSourceFactory(combinedFactory)
 
     val player = ExoPlayer.Builder(context)
       .setTrackSelector(trackSelector)

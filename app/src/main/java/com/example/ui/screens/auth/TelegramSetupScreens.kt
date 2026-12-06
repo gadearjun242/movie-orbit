@@ -59,6 +59,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.BackendConnectionConfig
+import com.example.telegram.TdlibAuthStage
+import com.example.ui.components.TdlibDeviceSessionCard
 import com.example.model.PersonalChannelInfo
 import com.example.model.PersonalChannelState
 import com.example.model.TelegramAuthUiState
@@ -162,7 +164,7 @@ fun TelegramSignInScreen(
                 strokeWidth = 2.5.dp,
               )
               Text(
-                text = "Checking backend & waiting for Telegram approval...",
+                text = "Connecting to MovieOrbit & waiting for Telegram...",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MoTextPrimary,
               )
@@ -178,7 +180,7 @@ fun TelegramSignInScreen(
             StatusNoticeBanner(
               color = MoError,
               text = if (!backendStatus.isBackendReachable) {
-                "Backend API (${backendStatus.apiBaseUrl}) is not reachable yet. Configure your server in Settings or browse empty catalogue state."
+                "Unable to reach MovieOrbit services right now. Check your internet connection or server settings, or continue browsing."
               } else {
                 "Could not verify Telegram sign-in. Please retry."
               },
@@ -222,7 +224,7 @@ fun TelegramSignInScreen(
               modifier = Modifier.size(18.dp),
             )
             Text(
-              text = "You approve sign-in directly inside Telegram. MovieOrbit never asks for your Telegram password or login code, and tokens are encrypted with Android Keystore.",
+              text = "You approve sign-in directly inside Telegram. MovieOrbit never asks for your Telegram password or login code, and your session stays encrypted on this device.",
               style = MaterialTheme.typography.bodySmall,
               color = MoTextSecondary,
             )
@@ -442,10 +444,17 @@ fun PersonalChannelSetupScreen(
   channelInfo: PersonalChannelInfo,
   backendStatus: BackendConnectionConfig,
   pairingNonce: String?,
+  tdlibStage: TdlibAuthStage = TdlibAuthStage.Uninitialized,
   onBackClick: () -> Unit,
   onCreatePersonalChannel: (consentAccepted: Boolean) -> Unit,
   onOpenTelegramLink: (String) -> Unit,
   onVerifyPairing: (channelId: String) -> Unit,
+  onInitializeTdlib: (apiId: String?, apiHash: String?) -> Unit = { _, _ -> },
+  onRequestTdlibQr: () -> Unit = {},
+  onSubmitTdlibPhone: (String) -> Unit = {},
+  onSubmitTdlibCode: (String) -> Unit = {},
+  onSubmitTdlibPassword: (String) -> Unit = {},
+  onAutoCreateChannelViaTdlib: () -> Unit = {},
   onContinueLater: () -> Unit,
 ) {
   // Never pre-select consent!
@@ -525,10 +534,10 @@ fun PersonalChannelSetupScreen(
               Text("What happens with your approval", style = MaterialTheme.typography.titleMedium)
             }
             Text(
-              text = "• Approve securely inside your official Telegram app via QR/deep-link.\n" +
-                "• One private channel (\"MovieOrbit — My Movies\") is created.\n" +
-                "• Only post-message rights are granted to the MovieOrbit bot.\n" +
-                "• API ID & Hash stay strictly on MovieOrbit servers; your session is encrypted on this device via Android Keystore.",
+              text = "• Approve securely inside your official Telegram app.\n" +
+                "• One private channel (\"MovieOrbit — My Movies\") is created for you.\n" +
+                "• MovieOrbit only receives permission to post your chosen movies.\n" +
+                "• Your private chats stay private, and your session stays encrypted on this device.",
               style = MaterialTheme.typography.bodySmall,
               color = MoTextSecondary,
             )
@@ -556,7 +565,7 @@ fun PersonalChannelSetupScreen(
                 text = when (channelInfo.state) {
                   PersonalChannelState.AWAITING_QR_APPROVAL -> "Waiting for approval in Telegram..."
                   PersonalChannelState.CREATING_CHANNEL -> "Creating private channel..."
-                  PersonalChannelState.VERIFYING_NONCE -> "Verifying single-use pairing code..."
+                  PersonalChannelState.VERIFYING_NONCE -> "Verifying your channel connection..."
                   else -> "Setting up..."
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -593,7 +602,7 @@ fun PersonalChannelSetupScreen(
         } else if (!backendStatus.isBackendReachable || !backendStatus.isTelegramConfigured) {
           StatusNoticeBanner(
             color = MoWarning,
-            text = "Backend Telegram setup is not configured yet. You can review consent now or skip and connect later in Settings.",
+            text = "Channel setup isn't available right now. You can review the details or skip and connect later in Settings.",
           )
         }
 
@@ -650,6 +659,20 @@ fun PersonalChannelSetupScreen(
         )
       }
     }
+
+    Spacer(modifier = Modifier.height(14.dp))
+
+    TdlibDeviceSessionCard(
+      tdlibStage = tdlibStage,
+      isChannelConnected = channelInfo.state == PersonalChannelState.CONNECTED,
+      onInitializeTdlib = onInitializeTdlib,
+      onRequestQrAuth = onRequestTdlibQr,
+      onOpenTelegramLink = onOpenTelegramLink,
+      onSubmitPhone = onSubmitTdlibPhone,
+      onSubmitCode = onSubmitTdlibCode,
+      onSubmitPassword = onSubmitTdlibPassword,
+      onCreateChannelViaTdlib = if (consentChecked) onAutoCreateChannelViaTdlib else null,
+    )
   }
 }
 

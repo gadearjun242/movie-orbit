@@ -90,11 +90,13 @@ import com.example.model.PersonalChannelInfo
 import com.example.model.PersonalChannelState
 import com.example.model.UserPreferences
 import com.example.model.UserProfile
+import com.example.telegram.TdlibAuthStage
 import com.example.ui.components.MovieOrbitConfirmationDialog
 import com.example.ui.components.MovieOrbitEmptyState
 import com.example.ui.components.MovieOrbitPrimaryButton
 import com.example.ui.components.MovieOrbitSecondaryButton
 import com.example.ui.components.SubScreenTopBar
+import com.example.ui.components.TdlibDeviceSessionCard
 import com.example.ui.components.WhyTelegramBottomSheet
 import com.example.ui.theme.MoBackground
 import com.example.ui.theme.MoBorderSubtle
@@ -204,6 +206,8 @@ fun SettingsScreen(
 ) {
   var showBackendDialog by remember { mutableStateOf(false) }
   var showPrivacyDialog by remember { mutableStateOf(false) }
+  var showAppearanceDialog by remember { mutableStateOf(false) }
+  var showLanguageDialog by remember { mutableStateOf(false) }
   val context = LocalContext.current
   val notifPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
@@ -234,7 +238,12 @@ fun SettingsScreen(
         modifier = Modifier.fillMaxWidth(),
       ) {
         Column {
-          SettingsValueRow(icon = Icons.Filled.DarkMode, title = "Appearance", value = preferences.appearanceMode, onClick = {})
+          SettingsValueRow(
+            icon = Icons.Filled.DarkMode,
+            title = "Appearance",
+            value = preferences.appearanceMode,
+            onClick = { showAppearanceDialog = true },
+          )
           HorizontalDivider(color = MoBorderSubtle)
           SettingsValueRow(
             icon = Icons.Filled.PlayCircle,
@@ -274,7 +283,12 @@ fun SettingsScreen(
             },
           )
           HorizontalDivider(color = MoBorderSubtle)
-          SettingsValueRow(icon = Icons.Filled.Language, title = "Language", value = preferences.appLanguage, onClick = {})
+          SettingsValueRow(
+            icon = Icons.Filled.Language,
+            title = "Language",
+            value = preferences.appLanguage,
+            onClick = { showLanguageDialog = true },
+          )
         }
       }
 
@@ -303,8 +317,8 @@ fun SettingsScreen(
           HorizontalDivider(color = MoBorderSubtle)
           SettingsValueRow(
             icon = Icons.Filled.Shield,
-            title = "Backend server",
-            value = if (backendStatus.isBackendReachable) "Online" else "Configure",
+            title = "Server connection",
+            value = if (backendStatus.isBackendReachable) "Connected" else "Configure",
             valueColor = if (backendStatus.isBackendReachable) MoSuccess else MoWarning,
             onClick = { showBackendDialog = true },
           )
@@ -338,9 +352,9 @@ fun SettingsScreen(
         border = BorderStroke(1.dp, MoBorderSubtle),
       ) {
         Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          Text("Configure MovieOrbit Backend", style = MaterialTheme.typography.headlineSmall)
+          Text("Server Connection", style = MaterialTheme.typography.headlineSmall)
           Text(
-            text = "Enter your deployed Node.js API base URL (e.g. https://your-api.vercel.app/api/v1 or http://10.0.2.2:3000/api/v1).",
+            text = "Enter your MovieOrbit server address (HTTPS recommended) to connect to your catalogue and sync your library.",
             style = MaterialTheme.typography.bodySmall,
             color = MoTextSecondary,
           )
@@ -416,17 +430,88 @@ fun SettingsScreen(
       }
     }
   }
+
+  if (showAppearanceDialog) {
+    Dialog(onDismissRequest = { showAppearanceDialog = false }) {
+      Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MoSurfaceRaised,
+        border = BorderStroke(1.dp, MoBorderSubtle),
+      ) {
+        Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text("Cinema Dark Theme", style = MaterialTheme.typography.headlineSmall)
+          Text(
+            text = "MovieOrbit uses a dedicated dark charcoal cinema palette designed for comfortable movie browsing and playback.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MoTextSecondary,
+          )
+          MovieOrbitPrimaryButton(
+            text = "Got it",
+            onClick = { showAppearanceDialog = false },
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      }
+    }
+  }
+
+  if (showLanguageDialog) {
+    val languageChoices = listOf("English", "Spanish", "French", "Hindi", "Japanese", "Korean")
+    Dialog(onDismissRequest = { showLanguageDialog = false }) {
+      Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MoSurfaceRaised,
+        border = BorderStroke(1.dp, MoBorderSubtle),
+      ) {
+        Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text("App Language", style = MaterialTheme.typography.headlineSmall)
+          languageChoices.forEach { lang ->
+            val selected = preferences.appLanguage == lang
+            Surface(
+              onClick = {
+                onUpdatePreferences(preferences.copy(appLanguage = lang))
+                showLanguageDialog = false
+              },
+              shape = RoundedCornerShape(12.dp),
+              color = if (selected) MoOrangePrimary.copy(alpha = 0.16f) else MoSurfaceSecondary,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = if (selected) "$lang (Selected)" else lang,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (selected) MoOrangePrimary else MoTextPrimary,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+              )
+            }
+          }
+          MovieOrbitSecondaryButton(
+            text = "Cancel",
+            onClick = { showLanguageDialog = false },
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      }
+    }
+  }
 }
 
 @Composable
 fun TelegramAccountScreen(
   profile: UserProfile,
   channelInfo: PersonalChannelInfo,
+  tdlibStage: TdlibAuthStage = TdlibAuthStage.Uninitialized,
   onBackClick: () -> Unit,
   onSetupOrReconnectChannel: () -> Unit,
   onDisconnectChannel: () -> Unit,
   onSignOut: () -> Unit,
   onDeleteAccount: () -> Unit = {},
+  onInitializeTdlib: (apiId: String?, apiHash: String?) -> Unit = { _, _ -> },
+  onRequestTdlibQr: () -> Unit = {},
+  onOpenTelegramLink: (String) -> Unit = {},
+  onSubmitTdlibPhone: (String) -> Unit = {},
+  onSubmitTdlibCode: (String) -> Unit = {},
+  onSubmitTdlibPassword: (String) -> Unit = {},
+  onAutoCreateChannelViaTdlib: () -> Unit = {},
 ) {
   var showWhySheet by remember { mutableStateOf(false) }
   var showDisconnectDialog by remember { mutableStateOf(false) }
@@ -480,7 +565,7 @@ fun TelegramAccountScreen(
           }
           HorizontalDivider(color = MoBorderSubtle)
           Text(
-            text = "Your session tokens are stored encrypted on this device via Android Keystore. Telegram API credentials never leave MovieOrbit servers.",
+            text = "Your session stays encrypted on this device, and your private Telegram chats or messages are never accessed.",
             style = MaterialTheme.typography.bodySmall,
             color = MoTextSecondary,
           )
@@ -524,6 +609,18 @@ fun TelegramAccountScreen(
           )
         }
       }
+
+      TdlibDeviceSessionCard(
+        tdlibStage = tdlibStage,
+        isChannelConnected = channelConnected,
+        onInitializeTdlib = onInitializeTdlib,
+        onRequestQrAuth = onRequestTdlibQr,
+        onOpenTelegramLink = onOpenTelegramLink,
+        onSubmitPhone = onSubmitTdlibPhone,
+        onSubmitCode = onSubmitTdlibCode,
+        onSubmitPassword = onSubmitTdlibPassword,
+        onCreateChannelViaTdlib = onAutoCreateChannelViaTdlib,
+      )
 
       MovieOrbitPrimaryButton(
         text = if (channelConnected) "Reconnect personal channel" else "Set up personal channel",
@@ -620,7 +717,7 @@ fun TelegramAccountScreen(
     MovieOrbitConfirmationDialog(
       icon = Icons.Filled.DeleteForever,
       title = "Delete MovieOrbit account?",
-      message = "This permanently deletes your MovieOrbit backend account, watch history, favorites, and device session secrets.",
+      message = "This permanently deletes your MovieOrbit account, watch history, favorites, and saved session data on this device.",
       confirmLabel = "Delete permanently",
       onConfirm = {
         showDeleteDialog = false
@@ -747,7 +844,7 @@ fun AboutMovieOrbitScreen(
           Text(title, style = MaterialTheme.typography.headlineSmall)
           Text(
             text = when (title) {
-              "Privacy Policy" -> "MovieOrbit stores your session tokens encrypted with Android Keystore and never collects your Telegram password or login code. You can disconnect your personal channel or delete your account anytime."
+              "Privacy Policy" -> "MovieOrbit stores your session encrypted on this device and never collects your Telegram password or login code. You can disconnect your personal channel or delete your account anytime."
               "Terms of Service" -> "MovieOrbit only distributes authorized video titles. Respect regional rights and personal-use guidelines."
               else -> "Reach MovieOrbit support via your configured administrator contact channel."
             },

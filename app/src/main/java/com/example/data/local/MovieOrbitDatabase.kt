@@ -15,7 +15,7 @@ import androidx.room.RoomDatabase
     SyncOutboxEntity::class,
     AdSessionStateEntity::class,
   ],
-  version = 1,
+  version = 2,
   exportSchema = false,
 )
 abstract class MovieOrbitDatabase : RoomDatabase() {

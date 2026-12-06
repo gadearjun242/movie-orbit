@@ -41,6 +41,9 @@ interface MovieOrbitApiService {
   @POST("telegram/channel/disconnect")
   suspend fun disconnectChannel(): Response<Map<String, Any>>
 
+  @GET("telegram/tdlib-params")
+  suspend fun getTdlibParams(): Response<TdlibParamsResponseDto>
+
   @GET("movies")
   suspend fun listMovies(@Query("q") query: String? = null): Response<MoviesListResponseDto>
 
@@ -56,6 +59,9 @@ interface MovieOrbitApiService {
   @DELETE("favorites/{movieId}")
   suspend fun removeFavorite(@Path("movieId") movieId: String): Response<Map<String, Any>>
 
+  @GET("history")
+  suspend fun listHistory(): Response<WatchHistoryResponseDto>
+
   @DELETE("history")
   suspend fun clearHistory(): Response<Map<String, Any>>
 
@@ -64,6 +70,9 @@ interface MovieOrbitApiService {
     @Path("movieId") movieId: String,
     @Body body: ProgressPutRequestDto,
   ): Response<Map<String, Any>>
+
+  @GET("users/me/preferences")
+  suspend fun getPreferences(): Response<PreferencesResponseDto>
 
   @PUT("users/me/preferences")
   suspend fun updatePreferences(@Body body: PreferencesDto): Response<Map<String, Any>>

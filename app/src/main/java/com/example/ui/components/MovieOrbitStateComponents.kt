@@ -516,12 +516,12 @@ fun WhyTelegramBottomSheet(onDismiss: () -> Unit) {
         color = MoTextSecondary,
       )
       Text(
-        text = "2. With your explicit consent, MovieOrbit sets up one private Telegram channel belonging only to you and grants the MovieOrbit bot post-only permission.",
+        text = "2. With your explicit consent, MovieOrbit creates one private channel belonging only to you so your chosen movies are easy to watch anytime.",
         style = MaterialTheme.typography.bodyMedium,
         color = MoTextSecondary,
       )
       Text(
-        text = "3. Your session tokens are encrypted on this device with Android Keystore, and Telegram API credentials stay exclusively on MovieOrbit servers.",
+        text = "3. Your session stays encrypted on this device, and your personal Telegram chats and messages are never accessed.",
         style = MaterialTheme.typography.bodyMedium,
         color = MoTextSecondary,
       )

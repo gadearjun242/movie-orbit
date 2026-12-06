@@ -113,6 +113,8 @@ data class MovieDto(
   val isFeatured: Boolean = false,
   val cast: List<CastMemberDto> = emptyList(),
   val director: String = "",
+  val telegramChannelId: String? = null,
+  val deliveredMessageId: Long? = null,
 )
 
 data class MoviesListResponseDto(
@@ -127,6 +129,16 @@ data class DownloadManifestDto(
   val fileSizeBytes: Long,
   val sha256Checksum: String,
   val streamUrl: String,
+  val telegramChannelId: String = "",
+  val deliveredMessageId: Long = 0L,
+  val deliveryState: String = "CATALOGUE_ONLY",
+)
+
+data class TdlibParamsResponseDto(
+  val configured: Boolean = false,
+  val apiId: Int = 0,
+  val apiHash: String = "",
+  val botUsername: String = "",
 )
 
 data class ProgressPutRequestDto(
@@ -134,6 +146,18 @@ data class ProgressPutRequestDto(
   val durationMs: Long,
   val completed: Boolean,
   val clientUpdatedAt: String,
+)
+
+data class WatchProgressRecordDto(
+  val movieId: String,
+  val positionMs: Long = 0L,
+  val durationMs: Long = 0L,
+  val completed: Boolean = false,
+  val clientUpdatedAt: String? = null,
+)
+
+data class WatchHistoryResponseDto(
+  val history: List<WatchProgressRecordDto> = emptyList(),
 )
 
 data class PreferencesDto(
@@ -147,6 +171,10 @@ data class PreferencesDto(
   val analyticsConsent: Boolean = false,
   val appLanguage: String = "English",
   val clientUpdatedAt: String? = null,
+)
+
+data class PreferencesResponseDto(
+  val preferences: PreferencesDto? = null,
 )
 
 data class DeviceRegisterRequestDto(

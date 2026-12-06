@@ -121,17 +121,86 @@ class MovieDownloadWorker(
     }
 
     val existingBytes = if (partFile.exists()) partFile.length() else 0L
-    val downloadClient = networkClient.okHttpClient.newBuilder()
-      .readTimeout(120, TimeUnit.SECONDS)
-      .build()
-
-    val reqBuilder = Request.Builder().url(manifest.streamUrl)
-    if (existingBytes > 0L) {
-      reqBuilder.header("Range", "bytes=$existingBytes-")
-    }
+    val tdlibHost = com.example.telegram.TdlibClientHost.getInstance(applicationContext)
+    val channelIdLong = manifest.telegramChannelId.toLongOrNull()
 
     return@withContext try {
       setForeground(createForegroundInfo(movieId, movieTitle, 0))
+
+      if (tdlibHost.isReady() && channelIdLong != null && manifest.deliveredMessageId > 0L) {
+        val tdFile = tdlibHost.resolveChannelVideoFile(channelIdLong, manifest.deliveredMessageId)
+        val totalBytes = maxOf(tdFile.totalSize, expectedSize)
+        var downloaded = existingBytes
+        var lastUiUpdateMs = 0L
+        val chunkSize = 512 * 1024 // 512 KB chunk window
+
+        FileOutputStream(partFile, existingBytes > 0L).use { output ->
+          while (totalBytes <= 0L || downloaded < totalBytes) {
+            if (isStopped) throw CancellationException("Download cancelled")
+            val slice = tdlibHost.downloadByteSlice(
+              fileId = tdFile.fileId,
+              offset = downloaded,
+              length = chunkSize,
+              totalSize = totalBytes,
+              priority = 16,
+            )
+            if (slice.isEmpty()) break
+            output.write(slice)
+            downloaded += slice.size
+
+            val now = System.currentTimeMillis()
+            if (now - lastUiUpdateMs >= 450L) {
+              lastUiUpdateMs = now
+              val pct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
+              upsertRecord(movieId, movieTitle, partFile.absolutePath, manifest.sha256Checksum, downloaded, totalBytes, "DOWNLOADING")
+              setForeground(createForegroundInfo(movieId, movieTitle, pct))
+            }
+          }
+        }
+
+        if (manifest.sha256Checksum.isNotBlank()) {
+          val actualDigest = computeSha256(partFile)
+          if (!actualDigest.equals(manifest.sha256Checksum, ignoreCase = true)) {
+            partFile.delete()
+            upsertRecord(movieId, movieTitle, "", manifest.sha256Checksum, 0L, totalBytes, "FAILED")
+            return@withContext Result.failure()
+          }
+        }
+
+        if (finalFile.exists()) finalFile.delete()
+        if (!partFile.renameTo(finalFile)) {
+          partFile.copyTo(finalFile, overwrite = true)
+          partFile.delete()
+        }
+
+        upsertRecord(
+          movieId = movieId,
+          title = movieTitle,
+          localFilePath = finalFile.absolutePath,
+          checksum = manifest.sha256Checksum,
+          downloadedBytes = finalFile.length(),
+          totalBytes = finalFile.length(),
+          status = "COMPLETED",
+        )
+        enqueueDownloadCompletedAnalytics(movieId)
+        postStatusNotification(
+          movieId = movieId,
+          title = "Download complete",
+          body = "$movieTitle is ready to watch offline.",
+          deepLinkUri = "movieorbit://history",
+        )
+        return@withContext Result.success()
+      }
+
+      val downloadClient = networkClient.okHttpClient.newBuilder()
+        .readTimeout(120, TimeUnit.SECONDS)
+        .build()
+
+      val reqBuilder = Request.Builder().url(manifest.streamUrl)
+      if (existingBytes > 0L) {
+        reqBuilder.header("Range", "bytes=$existingBytes-")
+      }
+
       downloadClient.newCall(reqBuilder.build()).execute().use { response ->
         if (!response.isSuccessful && response.code != 206) {
           return@use if (response.code in 500..599) Result.retry() else Result.failure()
@@ -195,21 +264,7 @@ class MovieDownloadWorker(
           status = "COMPLETED",
         )
 
-        db.syncOutboxDao().enqueue(
-          SyncOutboxEntity(
-            id = "evt_${UUID.randomUUID()}",
-            operationType = SyncOutboxWorker.OP_ANALYTICS_EVENT,
-            targetId = movieId,
-            payloadJson = JSONObject().apply {
-              put("eventType", "DOWNLOAD_COMPLETE")
-              put("sessionId", id.toString())
-              put("watchedMs", 0)
-              put("completionPercent", 100)
-            }.toString(),
-            clientUpdatedAtIso = Instant.now().toString(),
-          )
-        )
-        SyncOutboxWorker.enqueue(applicationContext)
+        enqueueDownloadCompletedAnalytics(movieId)
 
         postStatusNotification(
           movieId = movieId,
@@ -226,6 +281,24 @@ class MovieDownloadWorker(
       upsertRecord(movieId, movieTitle, partFile.absolutePath, manifest.sha256Checksum, partFile.length(), expectedSize, "PAUSED")
       Result.retry()
     }
+  }
+
+  private suspend fun enqueueDownloadCompletedAnalytics(movieId: String) {
+    db.syncOutboxDao().enqueue(
+      SyncOutboxEntity(
+        id = "evt_${UUID.randomUUID()}",
+        operationType = SyncOutboxWorker.OP_ANALYTICS_EVENT,
+        targetId = movieId,
+        payloadJson = JSONObject().apply {
+          put("eventType", "DOWNLOAD_COMPLETE")
+          put("sessionId", id.toString())
+          put("watchedMs", 0)
+          put("completionPercent", 100)
+        }.toString(),
+        clientUpdatedAtIso = Instant.now().toString(),
+      )
+    )
+    SyncOutboxWorker.enqueue(applicationContext)
   }
 
   private suspend fun upsertRecord(

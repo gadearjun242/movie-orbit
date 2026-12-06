@@ -158,7 +158,7 @@ export default function MoviesCatalogPanel({ movies, onRefresh }) {
                 )}
                 <div style={{ flex: 1 }}>
                   <strong>{r.title}</strong> ({r.releaseYear})
-                  <p className="muted-copy">{r.synopsis}</p>
+                  <p className="muted-copy">{r.overview || r.synopsis || ''}</p>
                 </div>
                 <div className="action-row">
                   <button type="button" className="btn-secondary" onClick={() => handleImportTmdb(r.tmdbId, false)}>

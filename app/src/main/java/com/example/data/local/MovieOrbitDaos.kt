@@ -17,6 +17,9 @@ interface MovieDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertAll(movies: List<MovieEntity>)
 
+  @Query("DELETE FROM movies WHERE id NOT IN (:activeIds)")
+  suspend fun deleteNotIn(activeIds: List<String>)
+
   @Query("DELETE FROM movies")
   suspend fun clearAll()
 }
@@ -25,6 +28,9 @@ interface MovieDao {
 interface FavoriteDao {
   @Query("SELECT * FROM favorites ORDER BY createdAtMs DESC")
   fun observeFavorites(): Flow<List<FavoriteEntity>>
+
+  @Query("SELECT * FROM favorites")
+  suspend fun listAllOnce(): List<FavoriteEntity>
 
   @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE movieId = :movieId)")
   suspend fun isFavorite(movieId: String): Boolean

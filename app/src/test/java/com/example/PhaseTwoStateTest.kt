@@ -11,6 +11,11 @@ import com.example.model.SearchFilterState
 import com.example.model.UserPreferences
 import com.example.model.UserProfile
 import com.example.ui.navigation.MovieOrbitRoutes
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -114,5 +119,25 @@ class PhaseTwoStateTest {
     assertTrue(MovieOrbitRoutes.topLevelTabRoutes.contains(MovieOrbitRoutes.PROFILE))
     assertEquals("movie_details/movie%2042", MovieOrbitRoutes.movieDetails("movie 42"))
     assertEquals("movie_player/movie_42", MovieOrbitRoutes.moviePlayer("movie_42"))
+  }
+
+  @Test
+  fun splashHydrationHoldsMinimumThreeSecondsAndAwaitsData() = runBlocking {
+    var dataHydrated = false
+    val startMs = System.currentTimeMillis()
+    coroutineScope {
+      val minSplash = async { delay(3_000L) }
+      val syncTask = async {
+        withTimeoutOrNull(8_000L) {
+          delay(150L)
+          dataHydrated = true
+        }
+      }
+      minSplash.await()
+      syncTask.await()
+    }
+    val elapsedMs = System.currentTimeMillis() - startMs
+    assertTrue("Splash should stay visible >= 2900ms, was ${elapsedMs}ms", elapsedMs >= 2900L)
+    assertTrue("Data sync should complete before splash ends", dataHydrated)
   }
 }

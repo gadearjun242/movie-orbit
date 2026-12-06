@@ -1,6 +1,9 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 
-dotenv.config();
+const ENV_FILE_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.env');
+dotenv.config({ path: ENV_FILE_PATH });
 
 const REQUIRED_IN_PRODUCTION = [
   'MONGODB_URI',
