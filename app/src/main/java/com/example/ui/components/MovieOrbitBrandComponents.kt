@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -91,16 +92,25 @@ fun MovieOrbitWordmark(modifier: Modifier = Modifier, showBadge: Boolean = true)
     if (showBadge) {
       Box(
         modifier = Modifier
-          .size(32.dp)
-          .clip(RoundedCornerShape(8.dp))
-          .background(MoBackground),
+          .size(40.dp)
+          .clip(CircleShape)
+          .background(
+            Brush.radialGradient(
+              colors = listOf(
+                MoOrangePrimary.copy(alpha = 0.24f),
+                MoSurfaceSecondary,
+                MoSurfaceRaised,
+              )
+            )
+          )
+          .border(1.5.dp, MoOrangePrimary.copy(alpha = 0.55f), CircleShape),
         contentAlignment = Alignment.Center,
       ) {
         Icon(
-          painter = painterResource(id = R.drawable.ic_launcher_foreground),
+          painter = painterResource(id = R.drawable.ic_movieorbit_emblem),
           contentDescription = "MovieOrbit Emblem",
           tint = Color.Unspecified,
-          modifier = Modifier.size(38.dp),
+          modifier = Modifier.size(25.dp),
         )
       }
     }
@@ -113,7 +123,11 @@ fun MovieOrbitWordmark(modifier: Modifier = Modifier, showBadge: Boolean = true)
           append("Orbit")
         }
       },
-      style = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp),
+      style = MaterialTheme.typography.titleLarge.copy(
+        fontSize = 22.sp,
+        lineHeight = 24.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+      ),
     )
   }
 }

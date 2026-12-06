@@ -130,6 +130,19 @@ export function createMongoStore() {
         await Models.TelegramPairingChallenge.findOneAndUpdate({ nonceHash }, { $set: patch }, { new: true })
       );
     },
+    async consumeConfirmedChallenge(nonceHash, expectedDeviceId = '', expectedClaimCodeHash = '') {
+      assertMongoReady();
+      const filter = { nonceHash, status: 'CONFIRMED' };
+      if (expectedDeviceId) filter.deviceId = expectedDeviceId;
+      if (expectedClaimCodeHash) filter.claimCodeHash = expectedClaimCodeHash;
+      return toPlain(
+        await Models.TelegramPairingChallenge.findOneAndUpdate(
+          filter,
+          { $set: { status: 'CONSUMED' } },
+          { new: true }
+        )
+      );
+    },
     async listMovies({ status, genre, year, minRating, query } = {}) {
       assertMongoReady();
       const filter = {};
@@ -551,6 +564,14 @@ export function createMemoryStore() {
       const found = state.pairingChallenges.find((c) => c.nonceHash === nonceHash);
       if (!found) return null;
       Object.assign(found, patch);
+      return { ...found };
+    },
+    async consumeConfirmedChallenge(nonceHash, expectedDeviceId = '', expectedClaimCodeHash = '') {
+      const found = state.pairingChallenges.find((c) => c.nonceHash === nonceHash);
+      if (!found || found.status !== 'CONFIRMED') return null;
+      if (expectedDeviceId && found.deviceId !== expectedDeviceId) return null;
+      if (expectedClaimCodeHash && found.claimCodeHash !== expectedClaimCodeHash) return null;
+      found.status = 'CONSUMED';
       return { ...found };
     },
     async listMovies({ status, genre, year, minRating, query } = {}) {

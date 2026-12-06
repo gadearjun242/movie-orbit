@@ -140,4 +140,73 @@ class PhaseTwoStateTest {
     assertTrue("Splash should stay visible >= 2900ms, was ${elapsedMs}ms", elapsedMs >= 2900L)
     assertTrue("Data sync should complete before splash ends", dataHydrated)
   }
+
+  @Test
+  fun mandatoryAuthAndPersonalChannelGatesResolveStartDestination() {
+    assertEquals(
+      MovieOrbitRoutes.ONBOARDING_1,
+      com.example.ui.MovieOrbitViewModel.resolveStartDestination(
+        didOnboard = false,
+        isSignedIn = false,
+        channelState = PersonalChannelState.NOT_CREATED,
+        isOffline = false,
+        setupFlagSaved = false,
+      ),
+    )
+
+    assertEquals(
+      MovieOrbitRoutes.TELEGRAM_SIGN_IN,
+      com.example.ui.MovieOrbitViewModel.resolveStartDestination(
+        didOnboard = true,
+        isSignedIn = false,
+        channelState = PersonalChannelState.CONNECTED,
+        isOffline = false,
+        setupFlagSaved = true,
+      ),
+    )
+
+    assertEquals(
+      MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP,
+      com.example.ui.MovieOrbitViewModel.resolveStartDestination(
+        didOnboard = true,
+        isSignedIn = true,
+        channelState = PersonalChannelState.NOT_CREATED,
+        isOffline = false,
+        setupFlagSaved = true,
+      ),
+    )
+
+    assertEquals(
+      MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP,
+      com.example.ui.MovieOrbitViewModel.resolveStartDestination(
+        didOnboard = true,
+        isSignedIn = true,
+        channelState = PersonalChannelState.AWAITING_QR_APPROVAL,
+        isOffline = true,
+        setupFlagSaved = false,
+      ),
+    )
+
+    assertEquals(
+      MovieOrbitRoutes.HOME,
+      com.example.ui.MovieOrbitViewModel.resolveStartDestination(
+        didOnboard = true,
+        isSignedIn = true,
+        channelState = PersonalChannelState.CONNECTED,
+        isOffline = false,
+        setupFlagSaved = false,
+      ),
+    )
+
+    assertEquals(
+      MovieOrbitRoutes.HOME,
+      com.example.ui.MovieOrbitViewModel.resolveStartDestination(
+        didOnboard = true,
+        isSignedIn = true,
+        channelState = PersonalChannelState.NOT_CREATED,
+        isOffline = true,
+        setupFlagSaved = true,
+      ),
+    )
+  }
 }

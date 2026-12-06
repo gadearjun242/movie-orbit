@@ -43,12 +43,14 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,9 +91,12 @@ import com.example.ui.theme.MoTextPrimary
 import com.example.ui.theme.MoTextSecondary
 import com.example.ui.theme.MoWarning
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FavoritesScreen(
   favorites: List<Movie>,
+  isRefreshing: Boolean = false,
+  onRefresh: () -> Unit = {},
   onSearchClick: () -> Unit,
   onMovieClick: (String) -> Unit,
   onFavoriteToggle: (String) -> Unit,
@@ -142,31 +147,42 @@ fun FavoritesScreen(
     Spacer(modifier = Modifier.height(12.dp))
     HorizontalDivider(color = MoBorderSubtle, modifier = Modifier.padding(horizontal = 20.dp))
 
-    if (sorted.isEmpty()) {
-      Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        MovieOrbitEmptyState(
-          icon = Icons.Filled.FavoriteBorder,
-          title = "Your favorites live here",
-          subtitle = "Tap the heart on any movie to save it for later.",
-          primaryCtaLabel = "Discover movies",
-          onPrimaryCtaClick = onDiscoverMoviesClick,
-        )
-      }
-    } else {
-      BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val columns = if (maxWidth >= 600.dp) 3 else 2
-        LazyVerticalGrid(
-          columns = GridCells.Fixed(columns),
-          contentPadding = PaddingValues(20.dp),
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
-          verticalArrangement = Arrangement.spacedBy(18.dp),
+    PullToRefreshBox(
+      isRefreshing = isRefreshing,
+      onRefresh = onRefresh,
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      if (sorted.isEmpty()) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+          contentAlignment = Alignment.Center,
         ) {
-          items(sorted, key = { it.id }) { movie ->
-            MoviePosterCard(
-              movie = movie,
-              onClick = { onMovieClick(movie.id) },
-              onFavoriteToggle = { onFavoriteToggle(movie.id) },
-            )
+          MovieOrbitEmptyState(
+            icon = Icons.Filled.FavoriteBorder,
+            title = "Your favorites live here",
+            subtitle = "Tap the heart on any movie to save it for later.",
+            primaryCtaLabel = "Discover movies",
+            onPrimaryCtaClick = onDiscoverMoviesClick,
+          )
+        }
+      } else {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+          val columns = if (maxWidth >= 600.dp) 3 else 2
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            contentPadding = PaddingValues(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+          ) {
+            items(sorted, key = { it.id }) { movie ->
+              MoviePosterCard(
+                movie = movie,
+                onClick = { onMovieClick(movie.id) },
+                onFavoriteToggle = { onFavoriteToggle(movie.id) },
+              )
+            }
           }
         }
       }
@@ -174,11 +190,14 @@ fun FavoritesScreen(
   }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
   profile: UserProfile,
   channelInfo: PersonalChannelInfo,
   hasUnreadNotifications: Boolean,
+  isRefreshing: Boolean = false,
+  onRefresh: () -> Unit = {},
   onSearchClick: () -> Unit,
   onTelegramAccountClick: () -> Unit,
   onWatchHistoryClick: () -> Unit,
@@ -200,13 +219,18 @@ fun ProfileScreen(
   ) {
     MovieOrbitBrandTopBar(onSearchClick = onSearchClick)
 
-    Column(
-      modifier = Modifier
-        .fillMaxSize()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 20.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
+    PullToRefreshBox(
+      isRefreshing = isRefreshing,
+      onRefresh = onRefresh,
+      modifier = Modifier.fillMaxSize(),
     ) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
       Text("Profile", style = MaterialTheme.typography.displaySmall, color = MoTextPrimary)
 
       // User Header Card
@@ -340,7 +364,8 @@ fun ProfileScreen(
         )
       }
 
-      Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+      }
     }
   }
 

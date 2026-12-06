@@ -4,6 +4,11 @@ import { requireUserAuth } from '../middleware/auth.js';
 import { ApiError, validateBody } from '../middleware/errorHandler.js';
 import { sha256Hex } from '../security/tokens.js';
 import { extractSourcePostMedia, verifyWebhookSecretHeader } from '../services/telegramBotService.js';
+import {
+  handleTelegramBotUpdate,
+  resolvePublicOrigin,
+  syncBotStartUpdatesIfNeeded
+} from '../services/telegramAuthChallengeService.js';
 import { buildPersonalChannelChallenge } from '../services/telegramMtprotoService.js';
 import { searchTmdbMovies } from '../services/tmdbService.js';
 
@@ -26,6 +31,7 @@ export function createTelegramRouter(env, store) {
       const challenge = buildPersonalChannelChallenge(req.user, env);
       await store.createPairingChallenge({
         userId: req.user.publicId,
+        kind: 'PAIRING',
         nonceHash: challenge.nonceHash,
         qrTokenId: challenge.qrTokenId,
         status: 'PENDING',
@@ -85,7 +91,15 @@ export function createTelegramRouter(env, store) {
 
   router.get('/channel/status', requireUser, async (req, res, next) => {
     try {
-      const channel = await store.getTelegramChannel(req.user.publicId);
+      let channel = await store.getTelegramChannel(req.user.publicId);
+      if (channel?.status === 'AWAITING_QR_APPROVAL') {
+        await syncBotStartUpdatesIfNeeded({
+          env,
+          store,
+          origin: resolvePublicOrigin(req, env)
+        });
+        channel = await store.getTelegramChannel(req.user.publicId);
+      }
       const conn = await store.getTelegramConnection(req.user.publicId);
       return res.status(200).json({
         connectionStatus: conn?.status || 'DISCONNECTED',
@@ -136,7 +150,7 @@ export function createTelegramRouter(env, store) {
 
   /**
    * Telegram Bot Webhook: verifies X-Telegram-Bot-Api-Secret-Token using timingSafeEqual,
-   * confirms /start <nonce> pairing, and ingests new channel_post videos from source channel.
+   * confirms /start login_<nonce> and pairing nonces, and ingests new channel_post videos from source channel.
    */
   router.post('/bot/webhook', async (req, res, next) => {
     try {
@@ -146,15 +160,14 @@ export function createTelegramRouter(env, store) {
       }
 
       const update = req.body || {};
-      const messageText = update?.message?.text || '';
-      if (typeof messageText === 'string' && messageText.startsWith('/start ')) {
-        const arg = messageText.slice(7).trim();
-        const nonceHash = sha256Hex(arg);
-        const challenge = await store.findPairingChallengeByNonceHash(nonceHash);
-        if (challenge && challenge.status === 'PENDING' && new Date(challenge.expiresAt).getTime() >= Date.now()) {
-          await store.updatePairingChallenge(nonceHash, { status: 'QR_APPROVED' });
-          await store.upsertTelegramChannel(challenge.userId, { status: 'VERIFYING_NONCE' });
-        }
+      const startResult = await handleTelegramBotUpdate({
+        update,
+        env,
+        store,
+        origin: resolvePublicOrigin(req, env)
+      });
+      if (startResult.matched) {
+        return res.status(200).json({ ok: true, ...startResult });
       }
 
       const media = extractSourcePostMedia(update);

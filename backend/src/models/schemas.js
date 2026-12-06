@@ -59,9 +59,23 @@ const TelegramChannelSchema = new Schema(
 const TelegramPairingChallengeSchema = new Schema(
   {
     userId: { type: String, required: true },
+    deviceId: { type: String, default: '' },
+    kind: { type: String, enum: ['LOGIN', 'PAIRING'], default: 'PAIRING' },
     nonceHash: { type: String, required: true, unique: true },
     qrTokenId: { type: String, default: '' },
-    status: { type: String, enum: ['PENDING', 'QR_APPROVED', 'VERIFIED', 'EXPIRED'], default: 'PENDING' },
+    claimCodeHash: { type: String, default: '' },
+    telegramUser: {
+      id: { type: String, default: '' },
+      firstName: { type: String, default: '' },
+      lastName: { type: String, default: '' },
+      username: { type: String, default: '' },
+      chatId: { type: String, default: '' }
+    },
+    status: {
+      type: String,
+      enum: ['PENDING', 'QR_APPROVED', 'CONFIRMED', 'CONSUMED', 'VERIFIED', 'EXPIRED'],
+      default: 'PENDING'
+    },
     expiresAt: { type: Date, required: true }
   },
   { timestamps: true, collection: 'telegram_pairing_challenges' }

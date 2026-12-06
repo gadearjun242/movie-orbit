@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Full-bleed MovieOrbit orange hexagon centered at (24, 24) -->
+    <path
+        android:fillColor="#FFFF3D00"
+        android:pathData="M24,4 L41.32,14 L41.32,34 L24,44 L6.68,34 L6.68,14 Z" />
+    <!-- Centered MovieOrbit M monogram -->
+    <path
+        android:fillColor="#FF0D1117"
+        android:pathData="M15.1,32.1 L15.1,15.9 L18.8,15.9 L24,23.6 L29.2,15.9 L32.9,15.9 L32.9,32.1 L29.55,32.1 L29.55,22.15 L25.1,28.8 L22.9,28.8 L18.45,22.15 L18.45,32.1 Z" />
+</vector>

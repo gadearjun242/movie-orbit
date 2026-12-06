@@ -419,3 +419,173 @@ test('Admin /auth/me, manual Telegram asset registration, movie delete, delivery
     await new Promise((r) => server.close(r));
   }
 });
+
+test('Telegram bot /start login supports HTTPS return bounce, single-use /exchange, and /status polling', async () => {
+  const { server, baseUrl, store } = await createTestServer();
+  try {
+    // 1. Start bot login challenge on device A
+    const startRes = await fetch(`${baseUrl}/api/v1/auth/telegram/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'android-device-A' })
+    });
+    assert.equal(startRes.status, 200);
+    const startBody = await startRes.json();
+    assert.ok(startBody.stateNonce);
+    assert.ok(startBody.telegramDeepLink.includes(`?start=login_${startBody.stateNonce}`));
+
+    // 2. Status before Telegram /start is PENDING
+    const pendingRes = await fetch(
+      `${baseUrl}/api/v1/auth/telegram/status?nonce=${startBody.stateNonce}&deviceId=android-device-A`
+    );
+    assert.equal(pendingRes.status, 200);
+    assert.equal((await pendingRes.json()).status, 'PENDING');
+
+    // Wrong deviceId cannot query another device's login challenge
+    const wrongDeviceStatus = await fetch(
+      `${baseUrl}/api/v1/auth/telegram/status?nonce=${startBody.stateNonce}&deviceId=android-device-B`
+    );
+    assert.equal(wrongDeviceStatus.status, 404);
+
+    // 3. Simulate Telegram webhook delivery of /start login_<nonce>
+    const webhookRes = await fetch(`${baseUrl}/api/v1/telegram/bot/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-telegram-bot-api-secret-token': TEST_WEBHOOK_SECRET
+      },
+      body: JSON.stringify({
+        message: {
+          message_id: 901,
+          from: { id: 919191, first_name: 'Nadia', last_name: 'K', username: 'nadiak' },
+          chat: { id: 919191, type: 'private' },
+          text: `/start login_${startBody.stateNonce}`
+        }
+      })
+    });
+    assert.equal(webhookRes.status, 200);
+    const webhookBody = await webhookRes.json();
+    assert.equal(webhookBody.matched, true);
+    assert.equal(webhookBody.kind, 'LOGIN');
+
+    // 4. Status polling confirms login, issues JWTs, and atomically consumes challenge
+    const confirmedRes = await fetch(
+      `${baseUrl}/api/v1/auth/telegram/status?nonce=${startBody.stateNonce}&deviceId=android-device-A`
+    );
+    assert.equal(confirmedRes.status, 200);
+    const confirmedBody = await confirmedRes.json();
+    assert.equal(confirmedBody.status, 'CONNECTED');
+    assert.ok(confirmedBody.accessToken);
+    assert.ok(confirmedBody.refreshToken);
+    assert.equal(confirmedBody.user.username, '@nadiak');
+
+    // Polling again after consumption returns CONSUMED without issuing duplicate tokens
+    const afterConsumeRes = await fetch(
+      `${baseUrl}/api/v1/auth/telegram/status?nonce=${startBody.stateNonce}&deviceId=android-device-A`
+    );
+    assert.equal(afterConsumeRes.status, 200);
+    const afterConsumeBody = await afterConsumeRes.json();
+    assert.equal(afterConsumeBody.status, 'CONSUMED');
+    assert.equal(afterConsumeBody.accessToken, undefined);
+
+    // 5. Verify /return + /exchange flow end-to-end with single-use claim enforcement
+    const startRes2 = await fetch(`${baseUrl}/api/v1/auth/telegram/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'android-device-C' })
+    });
+    const startBody2 = await startRes2.json();
+
+    const { handleTelegramBotUpdate } = await import('../src/services/telegramAuthChallengeService.js');
+    let sentInlineUrl = '';
+    const mockFetch = async (_url, options) => {
+      const payload = JSON.parse(options.body);
+      sentInlineUrl = payload?.reply_markup?.inline_keyboard?.[0]?.[0]?.url || '';
+      return { ok: true, json: async () => ({ ok: true, result: { message_id: 903 } }) };
+    };
+    const updateRes = await handleTelegramBotUpdate({
+      update: {
+        message: {
+          message_id: 902,
+          from: { id: 929292, first_name: 'Sam', username: 'samviewer' },
+          chat: { id: 929292, type: 'private' },
+          text: `/start login_${startBody2.stateNonce}`
+        }
+      },
+      env: loadEnv({
+        NODE_ENV: 'test',
+        PORT: '0',
+        ALLOWED_ORIGINS: 'http://localhost:5173',
+        JWT_ACCESS_SECRET: 'ci-access-secret-minimum-32-chars!!',
+        JWT_REFRESH_SECRET: 'ci-refresh-secret-minimum-32-chars!',
+        SESSION_ENVELOPE_KEY: 'ci-envelope-key-minimum-32-chars!!',
+        TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN,
+        TELEGRAM_BOT_USERNAME: 'movieorbit_test_bot'
+      }),
+      store,
+      origin: 'https://movie-orbit.example',
+      fetchImpl: mockFetch
+    });
+    assert.equal(updateRes.matched, true);
+    assert.ok(sentInlineUrl.startsWith('https://movie-orbit.example/api/v1/auth/telegram/return?'));
+
+    const parsedReturnUrl = new URL(sentInlineUrl);
+    const claim = parsedReturnUrl.searchParams.get('claim');
+    const returnNonce = parsedReturnUrl.searchParams.get('nonce');
+    assert.equal(returnNonce, startBody2.stateNonce);
+    assert.ok(claim);
+
+    // Bounce page renders safe meta-refresh to movieorbit://auth/telegram/callback
+    const goodReturn = await fetch(`${baseUrl}/api/v1/auth/telegram/return?nonce=${returnNonce}&claim=${claim}`);
+    assert.equal(goodReturn.status, 200);
+    assert.ok(goodReturn.headers.get('content-security-policy')?.includes("default-src 'none'"));
+    const returnHtml = await goodReturn.text();
+    assert.ok(returnHtml.includes(`movieorbit://auth/telegram/callback?nonce=${returnNonce}&claim=${claim}`));
+
+    // Bad claim rejected with 410
+    const badReturn = await fetch(`${baseUrl}/api/v1/auth/telegram/return?nonce=${returnNonce}&claim=00112233445566778899`);
+    assert.equal(badReturn.status, 410);
+
+    // Exchange claim for JWTs (bound to android-device-C)
+    const exchangeWrongDevice = await fetch(`${baseUrl}/api/v1/auth/telegram/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: returnNonce, claimCode: claim, deviceId: 'wrong-device' })
+    });
+    assert.equal(exchangeWrongDevice.status, 401);
+
+    const exchangeOk = await fetch(`${baseUrl}/api/v1/auth/telegram/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: returnNonce, claimCode: claim, deviceId: 'android-device-C' })
+    });
+    assert.equal(exchangeOk.status, 200);
+    const exchangeBody = await exchangeOk.json();
+    assert.ok(exchangeBody.accessToken);
+    assert.equal(exchangeBody.user.username, '@samviewer');
+
+    // Replay of consumed claim must fail with 401
+    const exchangeReplay = await fetch(`${baseUrl}/api/v1/auth/telegram/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: returnNonce, claimCode: claim, deviceId: 'android-device-C' })
+    });
+    assert.equal(exchangeReplay.status, 401);
+
+    // /phone-start supplies pre-auth TDLib params + login nonce for Phone & Telegram Code flow
+    const phoneStartRes = await fetch(`${baseUrl}/api/v1/auth/telegram/phone-start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'android-device-C' })
+    });
+    assert.equal(phoneStartRes.status, 200);
+    const phoneStartBody = await phoneStartRes.json();
+    assert.equal(phoneStartBody.configured, true);
+    assert.equal(phoneStartBody.apiId, 998877);
+    assert.ok(phoneStartBody.stateNonce);
+    assert.equal(phoneStartBody.botUsername, '@movieorbit_test_bot');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+

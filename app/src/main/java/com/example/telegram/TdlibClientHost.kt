@@ -233,6 +233,33 @@ class TdlibClientHost(private val appContext: Context) {
   }
 
   /**
+   * Sends `/start <startArgument>` to the MovieOrbit bot from the signed-in TDLib session so
+   * the backend receives a verified Telegram-originated Bot API update without spoofing user IDs.
+   */
+  suspend fun sendBotStartMessage(botUsername: String, startArgument: String): Result<Unit> = runCatching {
+    val td = client ?: error("Telegram device session is not ready.")
+    val cleanHandle = botUsername.trim().removePrefix("@")
+    require(cleanHandle.isNotBlank()) { "Bot username is missing." }
+    require(startArgument.isNotBlank()) { "Start parameter is missing." }
+
+    val botChat = td.send(TdApi.SearchPublicChat(cleanHandle))
+    runCatching { td.send(TdApi.OpenChat(botChat.id)) }
+    val formatted = TdApi.FormattedText().apply {
+      text = "/start ${startArgument.trim()}"
+    }
+    val content = TdApi.InputMessageText().apply {
+      this.text = formatted
+      this.clearDraft = true
+    }
+    val req = TdApi.SendMessage().apply {
+      this.chatId = botChat.id
+      this.inputMessageContent = content
+    }
+    td.send(req)
+    Unit
+  }
+
+  /**
    * Creates the user's private MovieOrbit channel natively via TDLib and grants post-only
    * administrator rights to the configured MovieOrbit bot.
    */

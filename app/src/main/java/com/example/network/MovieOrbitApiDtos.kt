@@ -14,6 +14,31 @@ data class AuthStartResponseDto(
   val expiresInSeconds: Int,
 )
 
+data class PhoneAuthStartResponseDto(
+  val configured: Boolean = false,
+  val stateNonce: String = "",
+  val botUsername: String = "",
+  val apiId: Int = 0,
+  val apiHash: String = "",
+  val expiresInSeconds: Int = 600,
+)
+
+data class AuthStatusResponseDto(
+  val status: String = "PENDING",
+  val accessToken: String? = null,
+  val refreshToken: String? = null,
+  val user: UserSummaryDto? = null,
+  val personalChannel: ChannelSummaryDto? = null,
+)
+
+data class AuthExchangeRequestDto(
+  val nonce: String,
+  val claimCode: String,
+  val deviceId: String,
+  val platform: String = "android",
+  val appVersion: String = "1.0.0",
+)
+
 data class AuthCallbackRequestDto(
   val id: String,
   val first_name: String,

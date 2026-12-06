@@ -10,12 +10,16 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -67,6 +71,7 @@ fun MovieOrbitApp(
   val currentRoute = backStackEntry?.destination?.route
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
+  val lifecycleOwner = LocalLifecycleOwner.current
 
   val movies by viewModel.movies.collectAsStateWithLifecycle()
   val recommendedMovies by viewModel.recommendedMovies.collectAsStateWithLifecycle()
@@ -84,11 +89,27 @@ fun MovieOrbitApp(
   val userPreferences by viewModel.userPreferences.collectAsStateWithLifecycle()
   val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
   val telegramAuthState by viewModel.telegramAuthState.collectAsStateWithLifecycle()
+  val authWaitingMessage by viewModel.authWaitingMessage.collectAsStateWithLifecycle()
+  val isPhoneAuthInProgress by viewModel.isPhoneAuthInProgress.collectAsStateWithLifecycle()
   val searchFilterState by viewModel.searchFilterState.collectAsStateWithLifecycle()
   val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
   val isHomeLoading by viewModel.isHomeLoading.collectAsStateWithLifecycle()
+  val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+  val isSearchingRemote by viewModel.isSearchingRemote.collectAsStateWithLifecycle()
   val isOffline by viewModel.isOffline.collectAsStateWithLifecycle()
   val uriHandler = LocalUriHandler.current
+
+  DisposableEffect(lifecycleOwner, viewModel) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.onAppResumed()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
 
   LaunchedEffect(viewModel) {
     viewModel.snackbarMessages.collect { msg ->
@@ -99,6 +120,16 @@ fun MovieOrbitApp(
   LaunchedEffect(viewModel) {
     viewModel.pendingExternalUri.collect { extUrl ->
       runCatching { uriHandler.openUri(extUrl) }
+    }
+  }
+
+  LaunchedEffect(viewModel) {
+    viewModel.authCompletedEvent.collect {
+      if (navController.currentBackStackEntry?.destination?.route != MovieOrbitRoutes.TELEGRAM_CONNECTED) {
+        navController.navigate(MovieOrbitRoutes.TELEGRAM_CONNECTED) {
+          popUpTo(MovieOrbitRoutes.TELEGRAM_SIGN_IN) { inclusive = true }
+        }
+      }
     }
   }
 
@@ -117,16 +148,31 @@ fun MovieOrbitApp(
           }
         }
       }
-      "movie" -> {
-        val id = segments.firstOrNull()?.takeIf { it.isNotBlank() && it.length <= 64 }
-        if (id != null) {
-          navController.navigate(MovieOrbitRoutes.movieDetails(id))
+      "movie", "notifications", "telegram", "history", "downloads", "home" -> {
+        if (!viewModel.canAccessProtectedAppContent()) {
+          val gateRoute = if (!userProfile.isSignedIn) {
+            MovieOrbitRoutes.TELEGRAM_SIGN_IN
+          } else {
+            MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP
+          }
+          navController.navigate(gateRoute) {
+            launchSingleTop = true
+          }
+        } else {
+          when (host) {
+            "movie" -> {
+              val id = segments.firstOrNull()?.takeIf { it.isNotBlank() && it.length <= 64 }
+              if (id != null) {
+                navController.navigate(MovieOrbitRoutes.movieDetails(id))
+              }
+            }
+            "notifications" -> navController.navigate(MovieOrbitRoutes.NOTIFICATIONS)
+            "telegram" -> navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT)
+            "history", "downloads" -> navController.navigate(MovieOrbitRoutes.WATCH_HISTORY)
+            "home" -> navController.navigate(MovieOrbitRoutes.HOME)
+          }
         }
       }
-      "notifications" -> navController.navigate(MovieOrbitRoutes.NOTIFICATIONS)
-      "telegram" -> navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT)
-      "history", "downloads" -> navController.navigate(MovieOrbitRoutes.WATCH_HISTORY)
-      "home" -> navController.navigate(MovieOrbitRoutes.HOME)
     }
     onDeepLinkConsumed()
   }
@@ -153,6 +199,13 @@ fun MovieOrbitApp(
       popUpTo(MovieOrbitRoutes.HOME) { saveState = true }
       launchSingleTop = true
       restoreState = true
+    }
+  }
+
+  fun navigateSignOutToLogin() {
+    viewModel.signOut()
+    navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN) {
+      popUpTo(0) { inclusive = true }
     }
   }
 
@@ -234,18 +287,22 @@ fun MovieOrbitApp(
           TelegramSignInScreen(
             authState = telegramAuthState,
             backendStatus = backendStatus,
+            waitingMessage = authWaitingMessage,
+            tdlibStage = tdlibAuthStage,
+            isPhoneAuthInProgress = isPhoneAuthInProgress,
             onBackClick = {
               if (!navController.popBackStack()) {
                 navController.navigate(MovieOrbitRoutes.ONBOARDING_3)
               }
             },
-            onStartTelegramSignIn = { viewModel.startTelegramSignIn() },
-            onSkipToBrowse = {
-              viewModel.skipSetupToBrowse()
-              navController.navigate(MovieOrbitRoutes.HOME) {
-                popUpTo(0) { inclusive = true }
-              }
-            },
+            onStartTelegramSignIn = viewModel::startTelegramSignIn,
+            onCheckTelegramLoginNow = viewModel::checkTelegramLoginNow,
+            onReopenTelegramBot = viewModel::reopenTelegramBotLink,
+            onCancelTelegramSignIn = viewModel::cancelTelegramSignIn,
+            onStartPhoneCodeSignIn = viewModel::startPhoneCodeSignIn,
+            onSubmitPhone = viewModel::submitTdlibPhone,
+            onSubmitCode = viewModel::submitTdlibCode,
+            onSubmitPassword = viewModel::submitTdlibPassword,
             onOpenPrivacy = { navController.navigate(MovieOrbitRoutes.ABOUT_MOVIEORBIT) },
             onOpenTerms = { navController.navigate(MovieOrbitRoutes.ABOUT_MOVIEORBIT) },
           )
@@ -255,12 +312,7 @@ fun MovieOrbitApp(
           TelegramConnectedScreen(
             profile = userProfile,
             onContinue = { navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) },
-            onSignOut = {
-              viewModel.signOut()
-              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN) {
-                popUpTo(MovieOrbitRoutes.TELEGRAM_CONNECTED) { inclusive = true }
-              }
-            },
+            onSignOut = ::navigateSignOutToLogin,
           )
         }
 
@@ -270,7 +322,11 @@ fun MovieOrbitApp(
             backendStatus = backendStatus,
             pairingNonce = activePairingNonce,
             tdlibStage = tdlibAuthStage,
-            onBackClick = { navController.popBackStack() },
+            onBackClick = {
+              if (!navController.popBackStack()) {
+                navController.navigate(MovieOrbitRoutes.TELEGRAM_CONNECTED)
+              }
+            },
             onCreatePersonalChannel = { consentAccepted ->
               viewModel.requestPersonalChannelCreation(consentAccepted)
             },
@@ -280,6 +336,12 @@ fun MovieOrbitApp(
                 navController.navigate(MovieOrbitRoutes.SETUP_COMPLETE) {
                   popUpTo(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) { inclusive = true }
                 }
+              }
+            },
+            onCheckChannelStatus = viewModel::refreshPersonalChannelStatus,
+            onChannelConnected = {
+              navController.navigate(MovieOrbitRoutes.SETUP_COMPLETE) {
+                popUpTo(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) { inclusive = true }
               }
             },
             onInitializeTdlib = viewModel::initializeTdlibDeviceSession,
@@ -294,19 +356,24 @@ fun MovieOrbitApp(
                 }
               }
             },
-            onContinueLater = {
-              viewModel.skipSetupToBrowse()
-              navController.navigate(MovieOrbitRoutes.SETUP_COMPLETE)
-            },
           )
         }
 
         composable(MovieOrbitRoutes.SETUP_COMPLETE) {
+          LaunchedEffect(Unit) {
+            viewModel.refreshLibrary(showFeedback = false)
+          }
           SetupCompleteScreen(
             onExploreMovies = {
-              viewModel.skipSetupToBrowse()
-              navController.navigate(MovieOrbitRoutes.HOME) {
-                popUpTo(0) { inclusive = true }
+              if (viewModel.canAccessProtectedAppContent()) {
+                viewModel.markChannelSetupCompleted()
+                navController.navigate(MovieOrbitRoutes.HOME) {
+                  popUpTo(0) { inclusive = true }
+                }
+              } else {
+                navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) {
+                  popUpTo(MovieOrbitRoutes.SETUP_COMPLETE) { inclusive = true }
+                }
               }
             },
           )
@@ -321,8 +388,10 @@ fun MovieOrbitApp(
             onAdImpression = { ad -> viewModel.recordAdEvent(ad.id, "IMPRESSION", "", "", 0) },
             onAdClick = { ad -> viewModel.recordAdEvent(ad.id, "CLICK", "", "", 0) },
             isLoading = isHomeLoading,
+            isRefreshing = isRefreshing,
             isOffline = isOffline,
             backendStatus = backendStatus,
+            onRefresh = { viewModel.refreshLibrary(showFeedback = true) },
             onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
             onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
             onWatchMovieClick = { id -> navController.navigate(MovieOrbitRoutes.moviePlayer(id)) },
@@ -337,6 +406,8 @@ fun MovieOrbitApp(
         composable(MovieOrbitRoutes.MOVIES) {
           MoviesBrowseScreen(
             allMovies = movies,
+            isRefreshing = isRefreshing,
+            onRefresh = { viewModel.refreshLibrary(showFeedback = true) },
             onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
             onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
             onFavoriteToggle = viewModel::toggleFavorite,
@@ -349,6 +420,8 @@ fun MovieOrbitApp(
             query = searchFilterState.query,
             recentSearches = recentSearches,
             popularMovies = movies,
+            liveResults = searchResults,
+            isSearchingRemote = isSearchingRemote,
             onQueryChange = viewModel::updateSearchQuery,
             onSubmitSearch = { submitted ->
               viewModel.submitSearch(submitted)
@@ -357,6 +430,8 @@ fun MovieOrbitApp(
             onRemoveRecentSearch = viewModel::removeRecentSearch,
             onClearRecentSearches = viewModel::clearRecentSearches,
             onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
+            onFavoriteToggle = viewModel::toggleFavorite,
+            onOpenAllResults = { navController.navigate(MovieOrbitRoutes.SEARCH_RESULTS) },
           )
         }
 
@@ -364,6 +439,7 @@ fun MovieOrbitApp(
           SearchResultsScreen(
             filterState = searchFilterState,
             results = searchResults,
+            isSearchingRemote = isSearchingRemote,
             onBackClick = { navController.popBackStack() },
             onQueryChange = viewModel::updateSearchQuery,
             onSubmitSearch = viewModel::submitSearch,
@@ -438,6 +514,8 @@ fun MovieOrbitApp(
         composable(MovieOrbitRoutes.FAVORITES) {
           FavoritesScreen(
             favorites = favorites,
+            isRefreshing = isRefreshing,
+            onRefresh = { viewModel.refreshLibrary(showFeedback = true) },
             onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
             onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
             onFavoriteToggle = viewModel::toggleFavorite,
@@ -450,6 +528,8 @@ fun MovieOrbitApp(
             profile = userProfile,
             channelInfo = personalChannel,
             hasUnreadNotifications = hasUnreadNotifications,
+            isRefreshing = isRefreshing,
+            onRefresh = { viewModel.refreshLibrary(showFeedback = true) },
             onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
             onTelegramAccountClick = { navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT) },
             onWatchHistoryClick = { navController.navigate(MovieOrbitRoutes.WATCH_HISTORY) },
@@ -462,7 +542,7 @@ fun MovieOrbitApp(
               viewModel.resetTelegramAuthState()
               navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
             },
-            onConfirmSignOut = viewModel::signOut,
+            onConfirmSignOut = ::navigateSignOutToLogin,
           )
         }
 
@@ -527,7 +607,7 @@ fun MovieOrbitApp(
             onBackClick = { navController.popBackStack() },
             onSetupOrReconnectChannel = { navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) },
             onDisconnectChannel = viewModel::disconnectPersonalChannel,
-            onSignOut = viewModel::signOut,
+            onSignOut = ::navigateSignOutToLogin,
             onDeleteAccount = {
               viewModel.deleteAccount()
               navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN) {
@@ -555,8 +635,15 @@ fun MovieOrbitApp(
           HelpSupportScreen(
             onBackClick = { navController.popBackStack() },
             onReturnHome = {
-              navController.navigate(MovieOrbitRoutes.HOME) {
-                popUpTo(MovieOrbitRoutes.HOME) { inclusive = true }
+              val target = if (viewModel.canAccessProtectedAppContent()) {
+                MovieOrbitRoutes.HOME
+              } else if (userProfile.isSignedIn) {
+                MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP
+              } else {
+                MovieOrbitRoutes.TELEGRAM_SIGN_IN
+              }
+              navController.navigate(target) {
+                popUpTo(target) { inclusive = true }
               }
             },
           )

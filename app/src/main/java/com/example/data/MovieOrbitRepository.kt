@@ -29,11 +29,16 @@ import com.example.model.UserProfile
 import com.example.model.WatchHistoryEntry
 import com.example.network.AdCampaignDto
 import com.example.network.AuthCallbackRequestDto
+import com.example.network.AuthExchangeRequestDto
 import com.example.network.AuthStartRequestDto
+import com.example.network.AuthStartResponseDto
 import com.example.network.ChannelChallengeRequestDto
 import com.example.network.ChannelChallengeResponseDto
+import com.example.network.ChannelSummaryDto
 import com.example.network.DeviceRegisterRequestDto
 import com.example.network.MovieOrbitNetworkClient
+import com.example.network.PhoneAuthStartResponseDto
+import com.example.network.UserSummaryDto
 import com.example.network.VerifyPairingRequestDto
 import com.example.player.TdlibStreamingDataSource
 import com.example.security.DeviceCryptoVault
@@ -77,8 +82,8 @@ class MovieOrbitRepository(
   val networkClient = MovieOrbitNetworkClient(cryptoVault)
 
   private val healthClient = OkHttpClient.Builder()
-    .connectTimeout(8, TimeUnit.SECONDS)
-    .readTimeout(12, TimeUnit.SECONDS)
+    .connectTimeout(12, TimeUnit.SECONDS)
+    .readTimeout(16, TimeUnit.SECONDS)
     .build()
 
   val movies: StateFlow<List<Movie>> = combine(
@@ -142,6 +147,14 @@ class MovieOrbitRepository(
     val authHeaderValue: String?,
     val isTdlibDirect: Boolean = false,
   )
+
+  sealed interface AuthStatusPollResult {
+    data object Pending : AuthStatusPollResult
+    data object Connected : AuthStatusPollResult
+    data object Expired : AuthStatusPollResult
+    data object Consumed : AuthStatusPollResult
+    data object Error : AuthStatusPollResult
+  }
 
   init {
     repoScope.launch {
@@ -215,6 +228,20 @@ class MovieOrbitRepository(
     }
   }
 
+  suspend fun searchCatalogueRemote(query: String): Boolean = withContext(Dispatchers.IO) {
+    val clean = query.trim()
+    if (clean.isBlank()) return@withContext false
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val api = networkClient.serviceFor(baseUrl)
+    val res = runCatching { api.listMovies(query = clean) }.getOrNull() ?: return@withContext false
+    if (!res.isSuccessful) return@withContext false
+    val dtos = res.body()?.movies.orEmpty()
+    if (dtos.isNotEmpty()) {
+      db.movieDao().upsertAll(dtos.map { it.toEntity() })
+    }
+    true
+  }
+
   suspend fun syncCatalogueAndAccount(): Boolean = withContext(Dispatchers.IO) {
     val baseUrl = sessionStore.apiBaseUrl.first()
     val api = networkClient.serviceFor(baseUrl)
@@ -280,6 +307,7 @@ class MovieOrbitRepository(
               state = chStatus,
               botUsername = me.personalChannel?.botUsername ?: "",
             )
+            sessionStore.markSetupCompleted(chStatus == PersonalChannelState.CONNECTED)
           }
         }
         if (!hasPendingHistoryClear) {
@@ -346,11 +374,100 @@ class MovieOrbitRepository(
     }
   }
 
-  suspend fun startTelegramAuthDeepLink(): String? = withContext(Dispatchers.IO) {
+  suspend fun startTelegramAuthChallenge(): AuthStartResponseDto? = withContext(Dispatchers.IO) {
     val baseUrl = sessionStore.apiBaseUrl.first()
     val deviceId = cryptoVault.getOrCreateDeviceId()
     val res = networkClient.serviceFor(baseUrl).startTelegramAuth(AuthStartRequestDto(deviceId = deviceId))
-    if (res.isSuccessful) res.body()?.telegramDeepLink else null
+    if (res.isSuccessful) res.body() else null
+  }
+
+  suspend fun startTelegramAuthDeepLink(): String? = startTelegramAuthChallenge()?.telegramDeepLink
+
+  suspend fun pollTelegramAuthStatus(nonce: String): AuthStatusPollResult = withContext(Dispatchers.IO) {
+    val cleanNonce = nonce.trim()
+    if (cleanNonce.isBlank()) return@withContext AuthStatusPollResult.Expired
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val deviceId = cryptoVault.getOrCreateDeviceId()
+    val res = runCatching {
+      networkClient.serviceFor(baseUrl).getTelegramAuthStatus(nonce = cleanNonce, deviceId = deviceId)
+    }.getOrNull() ?: return@withContext AuthStatusPollResult.Error
+
+    if (res.code() == 404 || res.code() == 410) {
+      return@withContext AuthStatusPollResult.Expired
+    }
+    if (!res.isSuccessful) {
+      return@withContext AuthStatusPollResult.Error
+    }
+    val body = res.body() ?: return@withContext AuthStatusPollResult.Pending
+    when (body.status.uppercase()) {
+      "CONNECTED" -> {
+        val access = body.accessToken
+        val refresh = body.refreshToken
+        val user = body.user
+        if (!access.isNullOrBlank() && !refresh.isNullOrBlank() && user != null) {
+          persistAuthSession(access, refresh, user, body.personalChannel)
+          AuthStatusPollResult.Connected
+        } else {
+          AuthStatusPollResult.Pending
+        }
+      }
+      "EXPIRED" -> AuthStatusPollResult.Expired
+      "CONSUMED" -> AuthStatusPollResult.Consumed
+      else -> AuthStatusPollResult.Pending
+    }
+  }
+
+  suspend fun exchangeTelegramAuthClaim(nonce: String, claimCode: String): Boolean = withContext(Dispatchers.IO) {
+    val cleanNonce = nonce.trim()
+    val cleanClaim = claimCode.trim()
+    if (cleanNonce.isBlank() || cleanClaim.isBlank()) return@withContext false
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val deviceId = cryptoVault.getOrCreateDeviceId()
+    val res = runCatching {
+      networkClient.serviceFor(baseUrl).exchangeTelegramAuthClaim(
+        AuthExchangeRequestDto(
+          nonce = cleanNonce,
+          claimCode = cleanClaim,
+          deviceId = deviceId,
+        )
+      )
+    }.getOrNull() ?: return@withContext false
+    if (!res.isSuccessful) return@withContext false
+    val body = res.body() ?: return@withContext false
+    persistAuthSession(body.accessToken, body.refreshToken, body.user, body.personalChannel)
+    true
+  }
+
+  suspend fun startPhoneTelegramAuthChallenge(): PhoneAuthStartResponseDto? = withContext(Dispatchers.IO) {
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val deviceId = cryptoVault.getOrCreateDeviceId()
+    val res = runCatching {
+      networkClient.serviceFor(baseUrl).startPhoneTelegramAuth(AuthStartRequestDto(deviceId = deviceId))
+    }.getOrNull() ?: return@withContext null
+    val body = res.body() ?: return@withContext null
+    if (!res.isSuccessful || !body.configured || body.apiId <= 0 || body.apiHash.isBlank() || body.stateNonce.isBlank()) {
+      return@withContext null
+    }
+    cryptoVault.saveTdlibParams(body.apiId, body.apiHash)
+    val initialized = tdlibHost.initialize(body.apiId, body.apiHash)
+    if (!initialized) return@withContext null
+    body
+  }
+
+  suspend fun completePhoneTdlibChallenge(nonce: String, botUsername: String): Boolean = withContext(Dispatchers.IO) {
+    val sendRes = tdlibHost.sendBotStartMessage(botUsername = botUsername, startArgument = "login_${nonce.trim()}")
+    if (sendRes.isFailure) return@withContext false
+
+    repeat(8) { attempt ->
+      when (pollTelegramAuthStatus(nonce)) {
+        AuthStatusPollResult.Connected -> return@withContext true
+        AuthStatusPollResult.Expired -> return@withContext false
+        else -> {
+          if (attempt < 7) delay(1_000L)
+        }
+      }
+    }
+    false
   }
 
   suspend fun completeTelegramAuthFromCallback(params: Map<String, String>): Boolean = withContext(Dispatchers.IO) {
@@ -369,15 +486,26 @@ class MovieOrbitRepository(
     val res = networkClient.serviceFor(baseUrl).completeTelegramAuth(dto)
     if (!res.isSuccessful) return@withContext false
     val body = res.body() ?: return@withContext false
-    cryptoVault.saveAuthTokens(body.accessToken, body.refreshToken)
-    saveSignedInProfile(body.user.displayName, body.user.username, body.user.avatarUrl)
-    val chStatus = runCatching { PersonalChannelState.valueOf(body.personalChannel?.status ?: "NOT_CREATED") }
+    persistAuthSession(body.accessToken, body.refreshToken, body.user, body.personalChannel)
+    true
+  }
+
+  private suspend fun persistAuthSession(
+    accessToken: String,
+    refreshToken: String,
+    user: UserSummaryDto,
+    channel: ChannelSummaryDto?,
+  ) {
+    cryptoVault.saveAuthTokens(accessToken, refreshToken)
+    saveSignedInProfile(user.displayName, user.username, user.avatarUrl)
+    val chStatus = runCatching { PersonalChannelState.valueOf(channel?.status ?: "NOT_CREATED") }
       .getOrDefault(PersonalChannelState.NOT_CREATED)
     _personalChannel.value = PersonalChannelInfo(
-      channelTitle = body.personalChannel?.channelTitle ?: "MovieOrbit — My Movies",
+      channelTitle = channel?.channelTitle ?: "MovieOrbit — My Movies",
       state = chStatus,
+      botUsername = channel?.botUsername ?: "",
     )
-    true
+    sessionStore.markSetupCompleted(chStatus == PersonalChannelState.CONNECTED)
   }
 
   suspend fun requestPersonalChannelChallenge(): ChannelChallengeResponseDto? = withContext(Dispatchers.IO) {
@@ -400,12 +528,33 @@ class MovieOrbitRepository(
     body
   }
 
+  suspend fun pollPersonalChannelStatus(): PersonalChannelState? = withContext(Dispatchers.IO) {
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val res = runCatching { networkClient.serviceFor(baseUrl).getChannelStatus() }.getOrNull() ?: return@withContext null
+    if (!res.isSuccessful) return@withContext null
+    val body = res.body() ?: return@withContext null
+    val chStatus = runCatching { PersonalChannelState.valueOf(body.personalChannel.status) }
+      .getOrDefault(PersonalChannelState.NOT_CREATED)
+    _personalChannel.value = _personalChannel.value.copy(
+      channelTitle = body.personalChannel.channelTitle,
+      state = chStatus,
+      botUsername = body.personalChannel.botUsername.ifBlank { _personalChannel.value.botUsername },
+      errorMessage = null,
+    )
+    if (chStatus == PersonalChannelState.CONNECTED) {
+      sessionStore.markSetupCompleted(true)
+      syncCatalogueAndAccount()
+    }
+    chStatus
+  }
+
   suspend fun verifyChannelPairing(nonce: String, channelId: String): Boolean = withContext(Dispatchers.IO) {
     val baseUrl = sessionStore.apiBaseUrl.first()
     val res = networkClient.serviceFor(baseUrl)
       .verifyChannelPairing(VerifyPairingRequestDto(nonce = nonce, telegramChannelId = channelId))
     if (res.isSuccessful) {
       _personalChannel.value = _personalChannel.value.copy(state = PersonalChannelState.CONNECTED, errorMessage = null)
+      sessionStore.markSetupCompleted(true)
       syncCatalogueAndAccount()
       true
     } else false

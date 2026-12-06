@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -85,11 +86,15 @@ fun SearchScreen(
   query: String,
   recentSearches: List<String>,
   popularMovies: List<Movie>,
+  liveResults: List<Movie> = emptyList(),
+  isSearchingRemote: Boolean = false,
   onQueryChange: (String) -> Unit,
   onSubmitSearch: (String) -> Unit,
   onRemoveRecentSearch: (String) -> Unit,
   onClearRecentSearches: () -> Unit,
   onMovieClick: (String) -> Unit,
+  onFavoriteToggle: (String) -> Unit = {},
+  onOpenAllResults: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   Column(
@@ -114,107 +119,197 @@ fun SearchScreen(
         onSubmit = { onSubmitSearch(query) },
       )
 
-      Spacer(modifier = Modifier.height(22.dp))
+      if (isSearchingRemote) {
+        Spacer(modifier = Modifier.height(10.dp))
+        LinearProgressIndicator(
+          color = MoOrangePrimary,
+          trackColor = MoSurfaceSecondary,
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+            .clip(CircleShape),
+        )
+      }
 
-      if (recentSearches.isNotEmpty()) {
+      Spacer(modifier = Modifier.height(20.dp))
+
+      if (query.trim().isNotEmpty()) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text("Recent searches", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
           Text(
-            text = "Clear",
+            text = "Matching movies (${liveResults.size})",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MoTextPrimary,
+          )
+          Text(
+            text = "All & filters",
             style = MaterialTheme.typography.labelLarge,
             color = MoOrangePrimary,
             modifier = Modifier
-              .clickable(onClick = onClearRecentSearches)
-              .padding(6.dp),
+              .clip(RoundedCornerShape(8.dp))
+              .clickable(onClick = onOpenAllResults)
+              .padding(horizontal = 6.dp, vertical = 4.dp),
           )
         }
         Spacer(modifier = Modifier.height(12.dp))
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          recentSearches.forEach { term ->
-            Surface(
-              onClick = {
-                onQueryChange(term)
-                onSubmitSearch(term)
-              },
-              shape = CircleShape,
-              color = MoSurfaceRaised,
-              border = BorderStroke(1.dp, MoBorderSubtle),
-            ) {
-              Row(
-                modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+        if (liveResults.isEmpty()) {
+          MovieOrbitEmptyState(
+            icon = Icons.Filled.Search,
+            title = if (isSearchingRemote) "Searching MovieOrbit..." else "No matching movies yet",
+            subtitle = if (isSearchingRemote) {
+              "Checking the MovieOrbit catalogue for \"${query.trim()}\"..."
+            } else {
+              "No titles matched \"${query.trim()}\". Try another keyword or open full filters."
+            },
+          )
+        } else {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            liveResults.take(20).forEach { movie ->
+              Surface(
+                onClick = { onMovieClick(movie.id) },
+                shape = RoundedCornerShape(16.dp),
+                color = MoSurfaceRaised,
+                border = BorderStroke(1.dp, MoBorderSubtle),
+                modifier = Modifier.fillMaxWidth(),
               ) {
-                Text(term, style = MaterialTheme.typography.labelLarge, color = MoTextPrimary)
-                Icon(
-                  imageVector = Icons.Filled.Close,
-                  contentDescription = "Remove $term",
-                  tint = MoTextSecondary,
-                  modifier = Modifier
-                    .size(16.dp)
-                    .clickable { onRemoveRecentSearch(term) },
-                )
+                Row(
+                  modifier = Modifier.padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  OrbitPosterArtwork(
+                    title = movie.title,
+                    imageUrl = movie.posterUrl,
+                    modifier = Modifier
+                      .size(width = 56.dp, height = 78.dp)
+                      .clip(RoundedCornerShape(10.dp)),
+                    showCaptionOverlay = false,
+                  )
+                  Spacer(modifier = Modifier.width(14.dp))
+                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(movie.title, style = MaterialTheme.typography.titleMedium, color = MoTextPrimary)
+                    Text(
+                      text = "${movie.releaseYear} · ${movie.genres.firstOrNull().orEmpty()} · ${String.format(Locale.US, "%.1f", movie.ratingOutOfFive)} ★ / 5",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MoTextSecondary,
+                    )
+                    AvailabilityBadgePill(movie.availability)
+                  }
+                  IconButton(onClick = { onFavoriteToggle(movie.id) }) {
+                    Icon(
+                      imageVector = if (movie.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                      contentDescription = "Toggle favorite",
+                      tint = if (movie.isFavorite) MoOrangePrimary else MoTextMuted,
+                    )
+                  }
+                }
               }
             }
           }
         }
-        Spacer(modifier = Modifier.height(24.dp))
-      }
-
-      Text("Popular searches", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
-      Spacer(modifier = Modifier.height(12.dp))
-
-      if (popularMovies.isEmpty()) {
-        MovieOrbitEmptyState(
-          icon = Icons.Filled.Search,
-          title = "Search your movie space",
-          subtitle = "Type a movie title, genre, or actor above. Popular searches will appear once titles are synced.",
-        )
       } else {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          popularMovies.take(6).forEach { movie ->
-            Surface(
-              onClick = { onMovieClick(movie.id) },
-              shape = RoundedCornerShape(16.dp),
-              color = MoSurfaceRaised,
-              border = BorderStroke(1.dp, MoBorderSubtle),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Row(
-                modifier = Modifier.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        if (recentSearches.isNotEmpty()) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("Recent searches", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
+            Text(
+              text = "Clear",
+              style = MaterialTheme.typography.labelLarge,
+              color = MoOrangePrimary,
+              modifier = Modifier
+                .clickable(onClick = onClearRecentSearches)
+                .padding(6.dp),
+            )
+          }
+          Spacer(modifier = Modifier.height(12.dp))
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            recentSearches.forEach { term ->
+              Surface(
+                onClick = {
+                  onQueryChange(term)
+                  onSubmitSearch(term)
+                },
+                shape = CircleShape,
+                color = MoSurfaceRaised,
+                border = BorderStroke(1.dp, MoBorderSubtle),
               ) {
-                OrbitPosterArtwork(
-                  title = movie.title,
-                  imageUrl = movie.posterUrl,
-                  modifier = Modifier
-                    .size(width = 52.dp, height = 68.dp)
-                    .clip(RoundedCornerShape(10.dp)),
-                  showCaptionOverlay = false,
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(movie.title, style = MaterialTheme.typography.titleMedium, color = MoTextPrimary)
-                  Spacer(modifier = Modifier.height(4.dp))
-                  Text(
-                    text = "${movie.releaseYear} · ${movie.genres.firstOrNull().orEmpty()} · ${String.format(Locale.US, "%.1f", movie.ratingOutOfFive)} ★ / 5",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MoTextSecondary,
+                Row(
+                  modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Text(term, style = MaterialTheme.typography.labelLarge, color = MoTextPrimary)
+                  Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Remove $term",
+                    tint = MoTextSecondary,
+                    modifier = Modifier
+                      .size(16.dp)
+                      .clickable { onRemoveRecentSearch(term) },
                   )
                 }
-                Icon(
-                  imageVector = Icons.AutoMirrored.Filled.TrendingUp,
-                  contentDescription = null,
-                  tint = MoTextSecondary,
-                  modifier = Modifier.size(18.dp),
-                )
+              }
+            }
+          }
+          Spacer(modifier = Modifier.height(24.dp))
+        }
+
+        Text("Popular searches", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (popularMovies.isEmpty()) {
+          MovieOrbitEmptyState(
+            icon = Icons.Filled.Search,
+            title = "Search your movie space",
+            subtitle = "Type a movie title, genre, or actor above. Results load automatically as you type.",
+          )
+        } else {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            popularMovies.take(6).forEach { movie ->
+              Surface(
+                onClick = { onMovieClick(movie.id) },
+                shape = RoundedCornerShape(16.dp),
+                color = MoSurfaceRaised,
+                border = BorderStroke(1.dp, MoBorderSubtle),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Row(
+                  modifier = Modifier.padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  OrbitPosterArtwork(
+                    title = movie.title,
+                    imageUrl = movie.posterUrl,
+                    modifier = Modifier
+                      .size(width = 52.dp, height = 68.dp)
+                      .clip(RoundedCornerShape(10.dp)),
+                    showCaptionOverlay = false,
+                  )
+                  Spacer(modifier = Modifier.width(14.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(movie.title, style = MaterialTheme.typography.titleMedium, color = MoTextPrimary)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                      text = "${movie.releaseYear} · ${movie.genres.firstOrNull().orEmpty()} · ${String.format(Locale.US, "%.1f", movie.ratingOutOfFive)} ★ / 5",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MoTextSecondary,
+                    )
+                  }
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                    contentDescription = null,
+                    tint = MoTextSecondary,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
               }
             }
           }
@@ -229,6 +324,7 @@ fun SearchScreen(
 fun SearchResultsScreen(
   filterState: SearchFilterState,
   results: List<Movie>,
+  isSearchingRemote: Boolean = false,
   onBackClick: () -> Unit,
   onQueryChange: (String) -> Unit,
   onSubmitSearch: (String) -> Unit,
@@ -273,6 +369,18 @@ fun SearchResultsScreen(
         onQueryChange = onQueryChange,
         onSubmit = { onSubmitSearch(filterState.query) },
         modifier = Modifier.weight(1f),
+      )
+    }
+
+    if (isSearchingRemote) {
+      LinearProgressIndicator(
+        color = MoOrangePrimary,
+        trackColor = MoSurfaceSecondary,
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp)
+          .height(3.dp)
+          .clip(CircleShape),
       )
     }
 

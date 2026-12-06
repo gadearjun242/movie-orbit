@@ -50,7 +50,9 @@ class MovieOrbitNetworkClient(
   private val tokenAuthenticator = Authenticator { _: Route?, response: Response ->
     val path = response.request.url.encodedPath
     if (path.contains("/auth/telegram/refresh") || path.contains("/auth/refresh") ||
-      path.contains("/auth/telegram/callback") || path.contains("/auth/telegram/start")
+      path.contains("/auth/telegram/callback") || path.contains("/auth/telegram/start") ||
+      path.contains("/auth/telegram/phone-start") || path.contains("/auth/telegram/status") ||
+      path.contains("/auth/telegram/exchange")
     ) {
       return@Authenticator null
     }

@@ -14,6 +14,18 @@ interface MovieOrbitApiService {
   @POST("auth/telegram/start")
   suspend fun startTelegramAuth(@Body body: AuthStartRequestDto): Response<AuthStartResponseDto>
 
+  @POST("auth/telegram/phone-start")
+  suspend fun startPhoneTelegramAuth(@Body body: AuthStartRequestDto): Response<PhoneAuthStartResponseDto>
+
+  @GET("auth/telegram/status")
+  suspend fun getTelegramAuthStatus(
+    @Query("nonce") nonce: String,
+    @Query("deviceId") deviceId: String,
+  ): Response<AuthStatusResponseDto>
+
+  @POST("auth/telegram/exchange")
+  suspend fun exchangeTelegramAuthClaim(@Body body: AuthExchangeRequestDto): Response<AuthResponseDto>
+
   @POST("auth/telegram/callback")
   suspend fun completeTelegramAuth(@Body body: AuthCallbackRequestDto): Response<AuthResponseDto>
 

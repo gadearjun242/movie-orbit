@@ -23,18 +23,22 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,6 +79,7 @@ import com.example.ui.theme.MoTextPrimary
 import com.example.ui.theme.MoTextSecondary
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
   movies: List<Movie>,
@@ -83,8 +88,10 @@ fun HomeScreen(
   onAdImpression: (AdCampaignDto) -> Unit = {},
   onAdClick: (AdCampaignDto) -> Unit = {},
   isLoading: Boolean,
+  isRefreshing: Boolean = false,
   isOffline: Boolean,
   backendStatus: BackendConnectionConfig,
+  onRefresh: () -> Unit = {},
   onSearchClick: () -> Unit,
   onMovieClick: (String) -> Unit,
   onWatchMovieClick: (String) -> Unit,
@@ -107,47 +114,64 @@ fun HomeScreen(
   ) {
     MovieOrbitBrandTopBar(onSearchClick = onSearchClick)
 
-    when {
-      isLoading -> {
-        HomeLoadingSkeleton(modifier = Modifier.padding(top = 8.dp))
-      }
-      isOffline && movies.isEmpty() -> {
-        MovieOrbitErrorState(
-          statusChip = "Offline",
-          title = "No internet connection",
-          subtitle = "Check your Wi-Fi or mobile data and try again to browse your MovieOrbit collection.",
-          onRetryClick = onRetryConnection,
-          secondaryLabel = "View saved favorites",
-          onSecondaryClick = onOpenFavoritesClick,
-        )
-      }
-      movies.isEmpty() -> {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          MovieOrbitEmptyState(
-            icon = if (backendStatus.isBackendReachable) Icons.Filled.Movie else Icons.Filled.CloudOff,
-            title = if (backendStatus.isBackendReachable) {
-              "No movies published yet"
-            } else {
-              "Connect MovieOrbit to start"
-            },
-            subtitle = if (backendStatus.isBackendReachable) {
-              "You're connected to MovieOrbit. New releases and curated films will appear here as they are added."
-            } else {
-              "Connect to MovieOrbit in Settings and link your Telegram account to start discovering and watching movies."
-            },
-            primaryCtaLabel = "Open settings",
-            onPrimaryCtaClick = onOpenSettingsClick,
-            secondaryCtaLabel = "Browse filters",
-            onSecondaryCtaClick = onSeeAllMoviesClick,
-          )
+    PullToRefreshBox(
+      isRefreshing = isRefreshing,
+      onRefresh = onRefresh,
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      when {
+        isLoading && movies.isEmpty() -> {
+          HomeLoadingSkeleton(modifier = Modifier.padding(top = 8.dp))
         }
-      }
-      else -> {
-        LazyColumn(
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(bottom = 28.dp),
-          verticalArrangement = Arrangement.spacedBy(22.dp),
-        ) {
+        isOffline && movies.isEmpty() -> {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.Center,
+          ) {
+            MovieOrbitErrorState(
+              statusChip = "Offline",
+              title = "No internet connection",
+              subtitle = "Check your Wi-Fi or mobile data and try again to browse your MovieOrbit collection.",
+              onRetryClick = onRetryConnection,
+              secondaryLabel = "View saved favorites",
+              onSecondaryClick = onOpenFavoritesClick,
+            )
+          }
+        }
+        movies.isEmpty() -> {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.Center,
+          ) {
+            MovieOrbitEmptyState(
+              icon = if (backendStatus.isBackendReachable) Icons.Filled.Movie else Icons.Filled.CloudOff,
+              title = if (backendStatus.isBackendReachable) {
+                "No movies published yet"
+              } else {
+                "Connect MovieOrbit to start"
+              },
+              subtitle = if (backendStatus.isBackendReachable) {
+                "You're connected to MovieOrbit. Pull down to refresh or check back as new releases are added."
+              } else {
+                "Connect to MovieOrbit in Settings and link your Telegram account to start discovering and watching movies."
+              },
+              primaryCtaLabel = "Open settings",
+              onPrimaryCtaClick = onOpenSettingsClick,
+              secondaryCtaLabel = "Browse filters",
+              onSecondaryCtaClick = onSeeAllMoviesClick,
+            )
+          }
+        }
+        else -> {
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+          ) {
           if (featuredMovies.isNotEmpty()) {
             val activeFeatured = featuredMovies[featuredIndex.coerceIn(featuredMovies.indices)]
             item {
@@ -201,14 +225,15 @@ fun HomeScreen(
             )
           }
 
-          item {
-            MovieRailSection(
-              title = "New Releases",
-              movies = movies.sortedByDescending { it.releaseYear },
-              onSeeAllClick = onSeeAllMoviesClick,
-              onMovieClick = onMovieClick,
-              onFavoriteToggle = onFavoriteToggle,
-            )
+            item {
+              MovieRailSection(
+                title = "New Releases",
+                movies = movies.sortedByDescending { it.releaseYear },
+                onSeeAllClick = onSeeAllMoviesClick,
+                onMovieClick = onMovieClick,
+                onFavoriteToggle = onFavoriteToggle,
+              )
+            }
           }
         }
       }
@@ -373,9 +398,12 @@ private fun MovieRailSection(
   }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MoviesBrowseScreen(
   allMovies: List<Movie>,
+  isRefreshing: Boolean = false,
+  onRefresh: () -> Unit = {},
   onSearchClick: () -> Unit,
   onMovieClick: (String) -> Unit,
   onFavoriteToggle: (String) -> Unit,
@@ -491,37 +519,48 @@ fun MoviesBrowseScreen(
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    if (filteredMovies.isEmpty()) {
-      Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        MovieOrbitEmptyState(
-          icon = Icons.Filled.Movie,
-          title = "No movies available",
-          subtitle = if (allMovies.isEmpty()) {
-            "Published titles from your MovieOrbit catalogue will appear here once synced."
-          } else {
-            "Try selecting a different genre or clearing your filters."
-          },
-          primaryCtaLabel = if (allMovies.isEmpty()) "Open Search Filters" else "Reset filters",
-          onPrimaryCtaClick = {
-            if (allMovies.isEmpty()) onOpenSearchFilters() else selectedGenre = "All"
-          },
-        )
-      }
-    } else {
-      BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val columns = if (maxWidth >= 600.dp) 3 else 2
-        LazyVerticalGrid(
-          columns = GridCells.Fixed(columns),
-          contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
-          verticalArrangement = Arrangement.spacedBy(18.dp),
+    PullToRefreshBox(
+      isRefreshing = isRefreshing,
+      onRefresh = onRefresh,
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      if (filteredMovies.isEmpty()) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+          contentAlignment = Alignment.Center,
         ) {
-          items(filteredMovies, key = { it.id }) { movie ->
-            MoviePosterCard(
-              movie = movie,
-              onClick = { onMovieClick(movie.id) },
-              onFavoriteToggle = { onFavoriteToggle(movie.id) },
-            )
+          MovieOrbitEmptyState(
+            icon = Icons.Filled.Movie,
+            title = "No movies available",
+            subtitle = if (allMovies.isEmpty()) {
+              "Published titles from your MovieOrbit catalogue will appear here once synced. Pull down to refresh."
+            } else {
+              "Try selecting a different genre or clearing your filters."
+            },
+            primaryCtaLabel = if (allMovies.isEmpty()) "Open Search Filters" else "Reset filters",
+            onPrimaryCtaClick = {
+              if (allMovies.isEmpty()) onOpenSearchFilters() else selectedGenre = "All"
+            },
+          )
+        }
+      } else {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+          val columns = if (maxWidth >= 600.dp) 3 else 2
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+          ) {
+            items(filteredMovies, key = { it.id }) { movie ->
+              MoviePosterCard(
+                movie = movie,
+                onClick = { onMovieClick(movie.id) },
+                onFavoriteToggle = { onFavoriteToggle(movie.id) },
+              )
+            }
           }
         }
       }

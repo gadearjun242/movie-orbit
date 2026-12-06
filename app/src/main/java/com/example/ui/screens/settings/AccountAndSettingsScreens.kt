@@ -760,12 +760,29 @@ fun AboutMovieOrbitScreen(
           modifier = Modifier.padding(24.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_launcher_foreground),
-            contentDescription = "MovieOrbit Logo",
-            tint = Color.Unspecified,
-            modifier = Modifier.size(84.dp),
-          )
+          Box(
+            modifier = Modifier
+              .size(86.dp)
+              .clip(CircleShape)
+              .background(
+                androidx.compose.ui.graphics.Brush.radialGradient(
+                  colors = listOf(
+                    MoOrangePrimary.copy(alpha = 0.28f),
+                    MoSurfaceSecondary,
+                    MoSurfaceRaised,
+                  )
+                )
+              )
+              .border(1.5.dp, MoOrangePrimary.copy(alpha = 0.55f), CircleShape),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              painter = painterResource(id = R.drawable.ic_movieorbit_emblem),
+              contentDescription = "MovieOrbit Logo",
+              tint = Color.Unspecified,
+              modifier = Modifier.size(52.dp),
+            )
+          }
           Spacer(modifier = Modifier.height(10.dp))
           Text(
             text = buildAnnotatedString {

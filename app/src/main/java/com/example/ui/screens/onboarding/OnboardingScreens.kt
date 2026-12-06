@@ -101,69 +101,81 @@ fun SplashScreen(
       .navigationBarsPadding()
       .padding(24.dp),
   ) {
-    Box(
-      modifier = Modifier
-        .size(290.dp)
-        .align(Alignment.Center)
-        .clip(CircleShape)
-        .background(
-          Brush.radialGradient(
-            colors = listOf(MoOrangePrimary.copy(alpha = 0.14f), Color(0xFF141215), MoBackground)
-          )
-        ),
-      contentAlignment = Alignment.Center,
+    Column(
+      modifier = Modifier.align(Alignment.Center),
+      horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-      Canvas(modifier = Modifier.size(164.dp)) {
-        val radius = size.minDimension / 2f - 10f
-        drawCircle(
-          color = Color.White.copy(alpha = 0.18f),
-          radius = radius,
-          style = Stroke(
-            width = 2.5f,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 14f), 0f),
-          ),
+      Box(
+        modifier = Modifier.size(168.dp),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          modifier = Modifier
+            .size(134.dp)
+            .clip(CircleShape)
+            .background(
+              Brush.radialGradient(
+                colors = listOf(
+                  MoOrangePrimary.copy(alpha = 0.34f),
+                  MoSurfaceSecondary,
+                  MoSurfaceRaised,
+                )
+              )
+            )
+            .border(1.5.dp, MoOrangePrimary.copy(alpha = 0.45f), CircleShape),
         )
-        val rad1 = Math.toRadians(angle.toDouble() - 90.0)
-        val p1 = Offset(
-          x = center.x + (radius * cos(rad1)).toFloat(),
-          y = center.y + (radius * sin(rad1)).toFloat(),
-        )
-        drawCircle(color = MoOrangePrimary, radius = 9f, center = p1)
 
-        val rad2 = Math.toRadians(angle.toDouble() + 45.0)
-        val p2 = Offset(
-          x = center.x + (radius * cos(rad2)).toFloat(),
-          y = center.y + (radius * sin(rad2)).toFloat(),
-        )
-        drawCircle(color = MoOrangeSecondary, radius = 5f, center = p2)
-      }
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          val radius = size.minDimension / 2f - 8f
+          drawCircle(
+            color = MoOrangePrimary.copy(alpha = 0.48f),
+            radius = radius,
+            style = Stroke(
+              width = 3f,
+              pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f),
+            ),
+          )
+          val rad1 = Math.toRadians(angle.toDouble() - 90.0)
+          val p1 = Offset(
+            x = center.x + (radius * cos(rad1)).toFloat(),
+            y = center.y + (radius * sin(rad1)).toFloat(),
+          )
+          drawCircle(color = MoOrangePrimary, radius = 9.5f, center = p1)
 
-      Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          val rad2 = Math.toRadians(angle.toDouble() + 45.0)
+          val p2 = Offset(
+            x = center.x + (radius * cos(rad2)).toFloat(),
+            y = center.y + (radius * sin(rad2)).toFloat(),
+          )
+          drawCircle(color = MoOrangeSecondary, radius = 5.5f, center = p2)
+        }
+
         Icon(
-          painter = painterResource(id = R.drawable.ic_launcher_foreground),
+          painter = painterResource(id = R.drawable.ic_movieorbit_emblem),
           contentDescription = "MovieOrbit Emblem",
           tint = Color.Unspecified,
-          modifier = Modifier.size(84.dp),
-        )
-        Spacer(modifier = Modifier.height(22.dp))
-        Text(
-          text = buildAnnotatedString {
-            withStyle(SpanStyle(color = MoTextPrimary, fontWeight = FontWeight.Bold)) {
-              append("Movie")
-            }
-            withStyle(SpanStyle(color = MoOrangePrimary, fontWeight = FontWeight.Bold)) {
-              append("Orbit")
-            }
-          },
-          style = MaterialTheme.typography.displaySmall.copy(fontSize = 30.sp),
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-          text = "Your next story starts here.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MoTextSecondary,
+          modifier = Modifier.size(76.dp),
         )
       }
+
+      Spacer(modifier = Modifier.height(22.dp))
+      Text(
+        text = buildAnnotatedString {
+          withStyle(SpanStyle(color = MoTextPrimary, fontWeight = FontWeight.Bold)) {
+            append("Movie")
+          }
+          withStyle(SpanStyle(color = MoOrangePrimary, fontWeight = FontWeight.Bold)) {
+            append("Orbit")
+          }
+        },
+        style = MaterialTheme.typography.displaySmall.copy(fontSize = 32.sp),
+      )
+      Spacer(modifier = Modifier.height(6.dp))
+      Text(
+        text = "Your next story starts here.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MoTextSecondary,
+      )
     }
 
     Column(
