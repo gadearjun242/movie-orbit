@@ -3,11 +3,12 @@ package com.example.ui.screens.player
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.view.OrientationEventListener
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -16,8 +17,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -36,7 +35,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -48,19 +46,14 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.HourglassBottom
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -69,7 +62,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -79,7 +71,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,12 +78,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -100,6 +89,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
@@ -110,10 +100,10 @@ import com.example.ads.AdPlaybackScheduler
 import com.example.ads.AdSessionState
 import com.example.data.MovieOrbitRepository
 import com.example.model.Movie
-import com.example.model.MovieAvailability
 import com.example.model.PlayerPreviewMode
 import com.example.network.AdCampaignDto
 import com.example.player.Media3PlaybackManager
+import com.example.telegram.TdlibClientHost
 import com.example.ui.components.MovieOrbitPrimaryButton
 import com.example.ui.components.MovieOrbitSecondaryButton
 import com.example.ui.components.OrbitPosterArtwork
@@ -121,12 +111,12 @@ import com.example.ui.theme.MoBackground
 import com.example.ui.theme.MoBorderSubtle
 import com.example.ui.theme.MoError
 import com.example.ui.theme.MoOrangePrimary
-import com.example.ui.theme.MoSuccess
 import com.example.ui.theme.MoSurfaceRaised
 import com.example.ui.theme.MoSurfaceSecondary
 import com.example.ui.theme.MoTextMuted
 import com.example.ui.theme.MoTextPrimary
 import com.example.ui.theme.MoTextSecondary
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.delay
@@ -137,6 +127,7 @@ enum class GestureHudType {
   VOLUME,
   SEEK,
   DOUBLE_TAP_SEEK,
+  INFO,
 }
 
 private fun Context.findActivity(): Activity? {
@@ -149,22 +140,23 @@ private fun Context.findActivity(): Activity? {
 }
 
 /**
- * VLC-style Advanced Movie Player Screen:
- * - Landscape / Portrait orientation auto-detection via device sensors & explicit rotation toggle.
- * - Full-bleed immersive edge-to-edge layout in landscape (hides system bars).
- * - VLC gestures: vertical swipe left (Brightness), vertical swipe right (Volume), horizontal swipe (Live Seek Scrub).
- * - Full seeking & scrubbing preview even when video is paused (user can move back and forward smoothly).
- * - Double-tap left/right (-10s / +10s) with animated HUD feedback.
- * - Screen lock toggle (prevents accidental touch).
- * - Aspect ratio modes (Fit, Crop/Zoom, Stretch 16:9).
- * - Playback speeds (0.5x, 0.75x, 1.0x, 1.25x, 1.5x, 2.0x).
- * - 5-minute RAM buffer & 256MB local storage cache.
+ * VLC-style Movie Player Screen:
+ * - Automatically enters immersive fullscreen landscape once playback starts.
+ * - Transition-based orientation sensor detection (auto-rotates between landscape & portrait when
+ *   the user rotates the phone, without fighting manual orientation toggles or auto-fullscreen).
+ * - Full-bleed edge-to-edge display cutout rendering in landscape.
+ * - VLC gestures: left vertical swipe (Brightness), right vertical swipe (Volume),
+ *   horizontal swipe (scrubbing preview + seek on release), double-tap (-10s / +10s / play-pause).
+ * - Smooth seek & scrub preview while paused or playing without flooding stream connections.
+ * - 3-second inactivity auto-hide controls with tap-to-toggle & interaction timer reset.
+ * - 5+ minute disk SimpleCache playback & automatic TDLib/cache cleanup on exit.
  */
 @Composable
 fun MoviePlayerScreen(
   movie: Movie?,
   activeAds: List<AdCampaignDto>,
   resolveSource: suspend (String) -> MovieOrbitRepository.PlaybackSourceInfo,
+  resolveHttpFallback: (suspend (String) -> MovieOrbitRepository.PlaybackSourceInfo)? = null,
   loadInitialProgressMs: suspend (String) -> Long,
   loadAdSessionState: suspend (String, String) -> AdSessionState,
   saveAdSessionState: suspend (AdSessionState) -> Unit,
@@ -188,8 +180,10 @@ fun MoviePlayerScreen(
 
   // Landscape, Fullscreen, and Screen Lock state
   var isLandscape by remember { mutableStateOf(false) }
+  var autoEnteredFullscreen by remember(movie?.id) { mutableStateOf(false) }
   var isControlsLocked by remember { mutableStateOf(false) }
   var hideControls by remember { mutableStateOf(false) }
+  var controlsInteractionTick by remember { mutableIntStateOf(0) }
 
   // Player configurations (VLC Style)
   var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
@@ -208,15 +202,20 @@ fun MoviePlayerScreen(
   var totalDurationMs by remember(movie?.id) {
     mutableLongStateOf((movie?.runtimeMinutes ?: 0).toLong() * 60_000L)
   }
+  var isScrubbing by remember(movie?.id) { mutableStateOf(false) }
+  var scrubPositionMs by remember(movie?.id) { mutableLongStateOf(0L) }
+
   var hasVideoFramesReady by remember(movie?.id) { mutableStateOf(false) }
   var viewLogged by remember(movie?.id) { mutableStateOf(false) }
   var errorMessage by remember(movie?.id) { mutableStateOf<String?>(null) }
+  var triedHttpFallback by remember(movie?.id) { mutableStateOf(false) }
+  var needsHttpFallback by remember(movie?.id) { mutableStateOf(false) }
 
   var playerMode by remember(movie?.id) {
     mutableStateOf(if (movie == null) PlayerPreviewMode.UNAVAILABLE else PlayerPreviewMode.BUFFERING)
   }
 
-  // Handle Back press: exit lock -> exit landscape -> exit player
+  // Handle Back press: unlock -> exit landscape -> close player
   BackHandler(enabled = isControlsLocked || isLandscape || activeAdBreak != null) {
     when {
       isControlsLocked -> isControlsLocked = false
@@ -225,10 +224,19 @@ fun MoviePlayerScreen(
     }
   }
 
-  // Synchronize Orientation and Immersive System Bars
+  // Synchronize Orientation, Display Cutout, and Immersive System Bars
   LaunchedEffect(isLandscape) {
     val window = activity?.window ?: return@LaunchedEffect
     val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val lp = window.attributes
+      lp.layoutInDisplayCutoutMode = if (isLandscape) {
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      } else {
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+      }
+      window.attributes = lp
+    }
     if (isLandscape) {
       activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
       controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -239,29 +247,64 @@ fun MoviePlayerScreen(
     }
   }
 
-  // Clean up orientation and system bars on exit
+  // Keep screen awake during active playback or ads
+  LaunchedEffect(playerMode, activeAdBreak) {
+    val window = activity?.window ?: return@LaunchedEffect
+    if (playerMode == PlayerPreviewMode.PLAYING || activeAdBreak != null) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
+
+  // Automatically enter immersive fullscreen landscape once playback starts
+  LaunchedEffect(playerMode, activeAdBreak) {
+    if (playerMode == PlayerPreviewMode.PLAYING && activeAdBreak == null && !autoEnteredFullscreen) {
+      autoEnteredFullscreen = true
+      isLandscape = true
+    }
+  }
+
+  // Clean up orientation, keep-screen-on, system bars, active TDLib streams, and stale cache on exit
   DisposableEffect(activity) {
     onDispose {
       activity?.let { act ->
         act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         val win = act.window
+        win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          val lp = win.attributes
+          lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+          win.attributes = lp
+        }
         val ctrl = WindowCompat.getInsetsController(win, win.decorView)
         ctrl.show(WindowInsetsCompat.Type.systemBars())
       }
+      TdlibClientHost.getInstance(context).cancelActiveStreamsAndTrimCache()
+      Media3PlaybackManager.trimStaleVideoCache(context)
     }
   }
 
-  // Device orientation sensor auto-detection (detects when user tilts phone horizontally or vertically)
+  // Transition-based orientation sensor detection:
+  // Only flips portrait <-> landscape when the user physically rotates between zones,
+  // so manual toggles and auto-fullscreen are never overridden while the phone is held steady.
   DisposableEffect(context) {
+    var lastZone: Int? = null // 0 = portrait, 1 = landscape
     val listener = object : OrientationEventListener(context) {
       override fun onOrientationChanged(orientation: Int) {
         if (orientation == ORIENTATION_UNKNOWN || isControlsLocked) return
-        // Auto-switch to landscape when turned sideways (70°..110° or 250°..290°)
-        if ((orientation in 70..110 || orientation in 250..290) && !isLandscape) {
-          isLandscape = true
-        } else if ((orientation in 345..360 || orientation in 0..15 || orientation in 165..195) && isLandscape) {
-          // Auto-switch to portrait when turned vertical
-          isLandscape = false
+        val zone = when {
+          orientation in 65..115 || orientation in 245..295 -> 1
+          orientation in 340..360 || orientation in 0..20 || orientation in 160..200 -> 0
+          else -> return
+        }
+        if (lastZone == null) {
+          lastZone = zone
+          return
+        }
+        if (zone != lastZone) {
+          lastZone = zone
+          isLandscape = (zone == 1)
         }
       }
     }
@@ -291,7 +334,15 @@ fun MoviePlayerScreen(
   val trackSelector = playerPair.second
   val adPlayer = remember { Media3PlaybackManager.createAdPlayer(context) }
 
-  // ExoPlayer state listener
+  // Dedicated lifecycle for adPlayer so ExoPlayer recreation never prematurely releases adPlayer
+  DisposableEffect(adPlayer) {
+    onDispose {
+      adPlayer.stop()
+      adPlayer.release()
+    }
+  }
+
+  // ExoPlayer state listener & lifecycle
   DisposableEffect(exoPlayer, movie?.id) {
     val listener = object : Player.Listener {
       override fun onPlaybackStateChanged(playbackState: Int) {
@@ -322,9 +373,19 @@ fun MoviePlayerScreen(
         }
       }
 
+      override fun onRenderedFirstFrame() {
+        hasVideoFramesReady = true
+      }
+
       override fun onPlayerError(error: PlaybackException) {
-        errorMessage = "Stream interrupted. Check your connection and try again."
-        playerMode = PlayerPreviewMode.ERROR
+        if (playbackSource?.isTdlibDirect == true && !triedHttpFallback && resolveHttpFallback != null) {
+          triedHttpFallback = true
+          needsHttpFallback = true
+          playerMode = PlayerPreviewMode.BUFFERING
+        } else {
+          errorMessage = "Stream interrupted. Check your connection and try again."
+          playerMode = PlayerPreviewMode.ERROR
+        }
       }
     }
     exoPlayer.addListener(listener)
@@ -341,8 +402,15 @@ fun MoviePlayerScreen(
       exoPlayer.removeListener(listener)
       exoPlayer.stop()
       exoPlayer.release()
-      adPlayer.stop()
-      adPlayer.release()
+    }
+  }
+
+  // Automatic HTTP Byte-Range fallback if TDLib direct stream hits Chat not found / error
+  LaunchedEffect(needsHttpFallback) {
+    val m = movie ?: return@LaunchedEffect
+    if (needsHttpFallback && resolveHttpFallback != null) {
+      needsHttpFallback = false
+      playbackSource = resolveHttpFallback(m.id)
     }
   }
 
@@ -367,7 +435,7 @@ fun MoviePlayerScreen(
       adElapsedSec = 0
       onAdEvent(preDecision.campaign.id, "IMPRESSION", movie?.id ?: "", sessionId, preDecision.slotIndex)
       exoPlayer.pause()
-      adPlayer.setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(preDecision.campaign.mediaUrl)))
+      adPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(preDecision.campaign.mediaUrl)))
       adPlayer.prepare()
       adPlayer.play()
     } else {
@@ -392,18 +460,23 @@ fun MoviePlayerScreen(
     }
   }
 
-  // Periodic playback ticker (updates timeline, checks mid-roll breaks)
+  // Periodic playback ticker (updates timeline smoothly, pauses updates while scrubbing, checks mid-roll ads)
   LaunchedEffect(movie?.id, activeAdBreak) {
     val m = movie ?: return@LaunchedEffect
     var heartbeatTicks = 0
     while (true) {
-      delay(1_000L)
-      if (activeAdBreak != null || !exoPlayer.isPlaying) continue
+      delay(500L)
+      if (activeAdBreak != null) continue
+      if (!isScrubbing && exoPlayer.playbackState == Player.STATE_READY) {
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = maxOf(exoPlayer.duration, totalDurationMs, 1L)
+        currentPositionMs = pos
+        totalDurationMs = dur
+      }
+      if (!exoPlayer.isPlaying) continue
 
       val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
       val dur = maxOf(exoPlayer.duration, totalDurationMs, 1L)
-      currentPositionMs = pos
-      totalDurationMs = dur
 
       if (!viewLogged && (pos >= 30_000L || (dur > 0L && pos * 4L >= dur))) {
         viewLogged = true
@@ -412,7 +485,7 @@ fun MoviePlayerScreen(
       }
 
       heartbeatTicks += 1
-      if (heartbeatTicks >= 10) {
+      if (heartbeatTicks >= 20) {
         heartbeatTicks = 0
         val pct = ((pos * 100L) / dur).toInt().coerceIn(0, 100)
         onSaveProgress(m.id, pos, dur, pct >= 95)
@@ -436,7 +509,7 @@ fun MoviePlayerScreen(
           adElapsedSec = 0
           exoPlayer.pause()
           onAdEvent(midDecision.campaign.id, "IMPRESSION", m.id, sessionId, midDecision.slotIndex)
-          adPlayer.setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(midDecision.campaign.mediaUrl)))
+          adPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(midDecision.campaign.mediaUrl)))
           adPlayer.prepare()
           adPlayer.play()
         }
@@ -446,16 +519,16 @@ fun MoviePlayerScreen(
 
   // Auto-dismiss HUD feedback
   LaunchedEffect(gestureHudType, gestureHudValue) {
-    if (gestureHudType != GestureHudType.NONE) {
+    if (gestureHudType != GestureHudType.NONE && !isScrubbing) {
       delay(1_200L)
       gestureHudType = GestureHudType.NONE
     }
   }
 
-  // Auto-hide controls after 4 seconds of playback
-  LaunchedEffect(hideControls, exoPlayer.isPlaying, isControlsLocked) {
-    if (!hideControls && exoPlayer.isPlaying && !isControlsLocked) {
-      delay(4_000L)
+  // Auto-hide controls after 3 seconds of inactivity (pauses timer while scrubbing or dialog open)
+  LaunchedEffect(hideControls, isControlsLocked, isScrubbing, showTrackDialog, controlsInteractionTick) {
+    if (!hideControls && !isControlsLocked && !isScrubbing && !showTrackDialog) {
+      delay(3_000L)
       hideControls = true
     }
   }
@@ -484,47 +557,40 @@ fun MoviePlayerScreen(
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .background(Color.Black)
-      .then(if (!isLandscape) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier),
+      .background(Color.Black),
   ) {
-    // 1. VIDEO SURFACE & GESTURE LAYER
+    // 1. FULL-BLEED VIDEO SURFACE & VLC GESTURE LAYER
     Box(
       modifier = Modifier
         .fillMaxSize()
-        .then(
-          if (!isLandscape) {
-            Modifier
-              .padding(horizontal = 16.dp, vertical = 68.dp)
-              .clip(RoundedCornerShape(22.dp))
-              .border(1.dp, MoBorderSubtle, RoundedCornerShape(22.dp))
-          } else {
-            Modifier
-          }
-        )
         .pointerInput(isControlsLocked) {
           if (isControlsLocked) {
-            detectTapGestures(onTap = { hideControls = false })
+            detectTapGestures(onTap = {
+              hideControls = false
+              controlsInteractionTick++
+            })
             return@pointerInput
           }
           detectTapGestures(
             onTap = {
               hideControls = !hideControls
+              if (!hideControls) controlsInteractionTick++
             },
             onDoubleTap = { offset ->
               val w = size.width
+              controlsInteractionTick++
               if (offset.x < w * 0.35f) {
-                // Rewind 10 seconds
                 seekSmoothly(exoPlayer.currentPosition - 10_000L)
                 gestureHudType = GestureHudType.DOUBLE_TAP_SEEK
                 gestureHudValue = "-10s"
               } else if (offset.x > w * 0.65f) {
-                // Fast forward 10 seconds
                 seekSmoothly(exoPlayer.currentPosition + 10_000L)
                 gestureHudType = GestureHudType.DOUBLE_TAP_SEEK
                 gestureHudValue = "+10s"
               } else {
-                // Center double tap toggles play/pause
                 if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                gestureHudType = GestureHudType.INFO
+                gestureHudValue = if (exoPlayer.isPlaying) "Paused" else "Playing"
               }
             },
           )
@@ -535,13 +601,15 @@ fun MoviePlayerScreen(
           var dragDirection = 0 // 0 = none, 1 = horizontal seek, 2 = vertical brightness/vol
           var isLeftSide = false
           var startSeekMs = 0L
+          var pendingTargetMs = 0L
 
           detectDragGestures(
             onDragStart = { offset ->
               totalDrag = Offset.Zero
               dragDirection = 0
               isLeftSide = offset.x < size.width / 2f
-              startSeekMs = exoPlayer.currentPosition
+              startSeekMs = exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+              pendingTargetMs = startSeekMs
             },
             onDrag = { change, dragAmount ->
               change.consume()
@@ -549,18 +617,20 @@ fun MoviePlayerScreen(
               if (dragDirection == 0) {
                 if (abs(totalDrag.x) > abs(totalDrag.y) && abs(totalDrag.x) > 22f) {
                   dragDirection = 1
+                  isScrubbing = true
                 } else if (abs(totalDrag.y) > abs(totalDrag.x) && abs(totalDrag.y) > 22f) {
                   dragDirection = 2
                 }
               }
 
               if (dragDirection == 1) {
-                // VLC Horizontal Seek Scrubbing
+                // Smooth VLC Horizontal Scrubbing Preview (commits seek on drag release)
                 val screenW = size.width.coerceAtLeast(1)
                 val dur = maxOf(totalDurationMs, exoPlayer.duration, 1L)
-                val deltaSec = (totalDrag.x / screenW * 90f).toLong()
+                val deltaSec = (totalDrag.x / screenW * 120f).toLong()
                 val target = (startSeekMs + deltaSec * 1_000L).coerceIn(0L, dur)
-                seekSmoothly(target)
+                pendingTargetMs = target
+                scrubPositionMs = target
                 gestureHudType = GestureHudType.SEEK
                 gestureHudValue = formatMillis(target)
                 gestureHudSubText = if (deltaSec >= 0) "+${deltaSec}s" else "${deltaSec}s"
@@ -568,7 +638,6 @@ fun MoviePlayerScreen(
                 val screenH = size.height.coerceAtLeast(1)
                 val delta = -dragAmount.y / screenH
                 if (isLeftSide) {
-                  // VLC Left Vertical: Screen Brightness
                   val win = activity?.window
                   val currentB = win?.attributes?.screenBrightness ?: 0.5f
                   val curSafe = if (currentB < 0f) 0.5f else currentB
@@ -578,7 +647,6 @@ fun MoviePlayerScreen(
                   gestureHudProgress = nextB
                   gestureHudValue = "${(nextB * 100).toInt()}%"
                 } else {
-                  // VLC Right Vertical: Volume
                   val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                   val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                   val step = if (delta > 0) 1 else -1
@@ -594,9 +662,14 @@ fun MoviePlayerScreen(
               }
             },
             onDragEnd = {
+              if (dragDirection == 1) {
+                isScrubbing = false
+                seekSmoothly(pendingTargetMs)
+              }
               dragDirection = 0
             },
             onDragCancel = {
+              isScrubbing = false
               dragDirection = 0
             },
           )
@@ -642,7 +715,7 @@ fun MoviePlayerScreen(
         }
       }
 
-      // 2. VLC HUD OVERLAYS (Brightness, Volume, Seek, Double-Tap)
+      // 2. VLC HUD OVERLAYS (Brightness, Volume, Scrub Seek, Double-Tap, Aspect/Speed Info)
       AnimatedVisibility(
         visible = gestureHudType != GestureHudType.NONE,
         enter = fadeIn() + scaleIn(initialScale = 0.85f),
@@ -692,7 +765,9 @@ fun MoviePlayerScreen(
               }
               GestureHudType.SEEK -> {
                 Text(gestureHudValue, style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary, fontWeight = FontWeight.Bold)
-                Text(gestureHudSubText, style = MaterialTheme.typography.titleMedium, color = MoOrangePrimary)
+                if (gestureHudSubText.isNotBlank()) {
+                  Text(gestureHudSubText, style = MaterialTheme.typography.titleMedium, color = MoOrangePrimary)
+                }
               }
               GestureHudType.DOUBLE_TAP_SEEK -> {
                 Icon(
@@ -702,6 +777,9 @@ fun MoviePlayerScreen(
                   modifier = Modifier.size(38.dp),
                 )
                 Text(gestureHudValue, style = MaterialTheme.typography.titleLarge, color = MoTextPrimary, fontWeight = FontWeight.Bold)
+              }
+              GestureHudType.INFO -> {
+                Text(gestureHudValue, style = MaterialTheme.typography.titleLarge, color = MoOrangePrimary, fontWeight = FontWeight.Bold)
               }
               GestureHudType.NONE -> Unit
             }
@@ -736,15 +814,25 @@ fun MoviePlayerScreen(
       }
     }
 
-    // 3. SCREEN LOCK PILL (When screen is locked, VLC style)
+    // 3. SCREEN LOCK PILL (VLC style)
     if (isControlsLocked) {
-      Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.TopStart) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .then(if (!isLandscape) Modifier.statusBarsPadding() else Modifier)
+          .padding(24.dp),
+        contentAlignment = Alignment.TopStart,
+      ) {
         Surface(
-          onClick = { isControlsLocked = false },
+          onClick = {
+            isControlsLocked = false
+            hideControls = false
+            controlsInteractionTick++
+          },
           shape = CircleShape,
           color = Color(0xDD111822),
           border = BorderStroke(1.dp, MoOrangePrimary),
-          modifier = Modifier.padding(top = 16.dp),
+          modifier = Modifier.padding(top = 12.dp),
         ) {
           Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -758,7 +846,7 @@ fun MoviePlayerScreen(
       }
     }
 
-    // 4. FLOATING TOP CONTROLS (Title, Subtitle, Lock, Aspect, Speed, Rotate, Close)
+    // 4. FLOATING TOP CONTROLS (Title, Subtitle, Lock, Aspect, Speed, Rotate, Settings)
     if (!hideControls && !isControlsLocked && activeAdBreak == null) {
       Box(
         modifier = Modifier
@@ -769,6 +857,7 @@ fun MoviePlayerScreen(
               colors = listOf(Color(0xE60A0E14), Color(0x990A0E14), Color.Transparent),
             )
           )
+          .then(if (!isLandscape) Modifier.statusBarsPadding() else Modifier)
           .padding(horizontal = 16.dp, vertical = 12.dp),
       ) {
         Row(
@@ -776,9 +865,10 @@ fun MoviePlayerScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          // Back button
+          // Back / Exit button
           Surface(
             onClick = {
+              controlsInteractionTick++
               if (isLandscape) {
                 isLandscape = false
               } else {
@@ -788,7 +878,7 @@ fun MoviePlayerScreen(
             shape = CircleShape,
             color = Color(0xAA171D26),
             border = BorderStroke(1.dp, MoBorderSubtle),
-            modifier = Modifier.size(42.dp),
+            modifier = Modifier.size(44.dp),
           ) {
             Box(contentAlignment = Alignment.Center) {
               Icon(
@@ -809,49 +899,49 @@ fun MoviePlayerScreen(
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MoTextSecondary, maxLines = 1)
           }
 
-          // VLC Top Action Buttons: Lock, Aspect Ratio, Speed, Rotate, Settings
+          // VLC Top Action Buttons
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            // Lock
             Surface(
               onClick = { isControlsLocked = true },
               shape = CircleShape,
               color = Color(0xAA171D26),
               border = BorderStroke(1.dp, MoBorderSubtle),
-              modifier = Modifier.size(40.dp),
+              modifier = Modifier.size(42.dp),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.LockOpen, contentDescription = "Lock controls", tint = MoTextSecondary, modifier = Modifier.size(18.dp))
               }
             }
 
-            // Aspect Ratio toggle
             Surface(
               onClick = {
+                controlsInteractionTick++
                 resizeMode = when (resizeMode) {
                   AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                   AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                   else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                 }
                 val label = when (resizeMode) {
-                  AspectRatioFrameLayout.RESIZE_MODE_FIT -> "Fit"
-                  AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Crop / Fill"
-                  else -> "Stretch 16:9"
+                  AspectRatioFrameLayout.RESIZE_MODE_FIT -> "Aspect: Fit"
+                  AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Aspect: Crop / Fill"
+                  else -> "Aspect: Stretch"
                 }
-                gestureHudType = GestureHudType.NONE
+                gestureHudType = GestureHudType.INFO
+                gestureHudValue = label
               },
               shape = CircleShape,
               color = Color(0xAA171D26),
               border = BorderStroke(1.dp, MoBorderSubtle),
-              modifier = Modifier.size(40.dp),
+              modifier = Modifier.size(42.dp),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.AspectRatio, contentDescription = "Aspect Ratio", tint = MoTextPrimary, modifier = Modifier.size(18.dp))
               }
             }
 
-            // Playback Speed cycle (0.5x, 0.75x, 1x, 1.25x, 1.5x, 2x)
             Surface(
               onClick = {
+                controlsInteractionTick++
                 playbackSpeed = when (playbackSpeed) {
                   1.0f -> 1.25f
                   1.25f -> 1.5f
@@ -861,24 +951,28 @@ fun MoviePlayerScreen(
                   else -> 1.0f
                 }
                 exoPlayer.setPlaybackSpeed(playbackSpeed)
+                gestureHudType = GestureHudType.INFO
+                gestureHudValue = "Speed ${playbackSpeed}x"
               },
               shape = CircleShape,
               color = Color(0xAA171D26),
               border = BorderStroke(1.dp, MoBorderSubtle),
-              modifier = Modifier.size(40.dp),
+              modifier = Modifier.size(42.dp),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Text("${playbackSpeed}x", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MoOrangePrimary, fontWeight = FontWeight.Bold)
               }
             }
 
-            // Explicit Rotation / Landscape Toggle
             Surface(
-              onClick = { isLandscape = !isLandscape },
+              onClick = {
+                controlsInteractionTick++
+                isLandscape = !isLandscape
+              },
               shape = CircleShape,
               color = if (isLandscape) MoOrangePrimary.copy(alpha = 0.25f) else Color(0xAA171D26),
               border = BorderStroke(1.dp, if (isLandscape) MoOrangePrimary else MoBorderSubtle),
-              modifier = Modifier.size(40.dp),
+              modifier = Modifier.size(42.dp).testTag("player_rotate_button"),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -890,13 +984,15 @@ fun MoviePlayerScreen(
               }
             }
 
-            // Subtitle & Audio tracks
             Surface(
-              onClick = { showTrackDialog = true },
+              onClick = {
+                controlsInteractionTick++
+                showTrackDialog = true
+              },
               shape = CircleShape,
               color = Color(0xAA171D26),
               border = BorderStroke(1.dp, MoBorderSubtle),
-              modifier = Modifier.size(40.dp),
+              modifier = Modifier.size(42.dp),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.Settings, contentDescription = "Tracks", tint = MoTextPrimary, modifier = Modifier.size(18.dp))
@@ -907,7 +1003,7 @@ fun MoviePlayerScreen(
       }
     }
 
-    // 5. FLOATING BOTTOM CONTROLS (Play/Pause, Live Seek Slider while Paused, -10s/+10s, Sound, Fullscreen)
+    // 5. FLOATING BOTTOM CONTROLS (Smooth Scrubbing Slider even while Paused, -10s/+10s, Play/Pause, Sound, Fullscreen)
     if (!hideControls && !isControlsLocked && activeAdBreak == null) {
       Box(
         modifier = Modifier
@@ -918,25 +1014,36 @@ fun MoviePlayerScreen(
               colors = listOf(Color.Transparent, Color(0x990A0E14), Color(0xF20A0E14)),
             )
           )
+          .then(if (!isLandscape) Modifier.navigationBarsPadding() else Modifier)
           .padding(horizontal = 18.dp, vertical = 14.dp),
       ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-          // Seekbar that allows moving forward and back even when video is paused
           val safeDur = totalDurationMs.coerceAtLeast(1L)
-          val fraction = (currentPositionMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+          val displayedPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
+          val fraction = (displayedPosMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
 
           Slider(
             value = fraction,
             onValueChange = { nextFraction ->
+              controlsInteractionTick++
               val targetMs = (safeDur * nextFraction).toLong()
-              seekSmoothly(targetMs)
+              isScrubbing = true
+              scrubPositionMs = targetMs
+              gestureHudType = GestureHudType.SEEK
+              gestureHudValue = formatMillis(targetMs)
+              gestureHudSubText = if (exoPlayer.isPlaying) "" else "Paused scrub"
+            },
+            onValueChangeFinished = {
+              isScrubbing = false
+              seekSmoothly(scrubPositionMs)
+              controlsInteractionTick++
             },
             colors = SliderDefaults.colors(
               thumbColor = MoOrangePrimary,
               activeTrackColor = MoOrangePrimary,
               inactiveTrackColor = MoSurfaceSecondary,
             ),
-            modifier = Modifier.fillMaxWidth().height(28.dp),
+            modifier = Modifier.fillMaxWidth().height(28.dp).testTag("player_seek_slider"),
           )
 
           Row(
@@ -944,29 +1051,28 @@ fun MoviePlayerScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text(formatMillis(currentPositionMs), style = MaterialTheme.typography.bodySmall, color = MoTextPrimary)
+            Text(formatMillis(displayedPosMs), style = MaterialTheme.typography.bodySmall, color = MoTextPrimary)
             Text(formatMillis(totalDurationMs), style = MaterialTheme.typography.bodySmall, color = MoTextMuted)
           }
 
           Spacer(modifier = Modifier.height(10.dp))
 
-          // Controls Row: Rewind 10s, Play/Pause, Forward 10s, Sound, Subtitles, Orientation
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            // Left options (Mute, Subtitles)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
               Surface(
                 onClick = {
+                  controlsInteractionTick++
                   isMuted = !isMuted
                   exoPlayer.volume = if (isMuted) 0f else 1f
                 },
                 shape = CircleShape,
                 color = Color(0xAA171D26),
                 border = BorderStroke(1.dp, MoBorderSubtle),
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(42.dp),
               ) {
                 Box(contentAlignment = Alignment.Center) {
                   Icon(
@@ -980,13 +1086,14 @@ fun MoviePlayerScreen(
 
               Surface(
                 onClick = {
+                  controlsInteractionTick++
                   subtitlesEnabled = !subtitlesEnabled
                   Media3PlaybackManager.setSubtitlesEnabled(trackSelector, subtitlesEnabled)
                 },
                 shape = CircleShape,
                 color = if (subtitlesEnabled) MoOrangePrimary.copy(alpha = 0.22f) else Color(0xAA171D26),
                 border = BorderStroke(1.dp, if (subtitlesEnabled) MoOrangePrimary else MoBorderSubtle),
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(42.dp),
               ) {
                 Box(contentAlignment = Alignment.Center) {
                   Icon(
@@ -999,16 +1106,20 @@ fun MoviePlayerScreen(
               }
             }
 
-            // Center: Rewind 10s, Play/Pause, Forward 10s (works while paused & playing)
+            // Center: Rewind 10s, Play/Pause, Forward 10s (works both while playing AND while paused)
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
               Surface(
                 onClick = {
-                  seekSmoothly(exoPlayer.currentPosition - 10_000L)
+                  controlsInteractionTick++
+                  val base = exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+                  seekSmoothly(base - 10_000L)
+                  gestureHudType = GestureHudType.DOUBLE_TAP_SEEK
+                  gestureHudValue = "-10s"
                 },
                 shape = CircleShape,
                 color = Color(0xAA171D26),
                 border = BorderStroke(1.dp, MoBorderSubtle),
-                modifier = Modifier.size(46.dp),
+                modifier = Modifier.size(48.dp).testTag("player_rewind_10_button"),
               ) {
                 Box(contentAlignment = Alignment.Center) {
                   Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10s", tint = MoTextPrimary, modifier = Modifier.size(22.dp))
@@ -1017,10 +1128,11 @@ fun MoviePlayerScreen(
 
               Surface(
                 onClick = {
+                  controlsInteractionTick++
                   if (exoPlayer.isPlaying) {
                     exoPlayer.pause()
                     movie?.let { m ->
-                      val pos = exoPlayer.currentPosition
+                      val pos = exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
                       val dur = maxOf(totalDurationMs, exoPlayer.duration)
                       onSaveProgress(m.id, pos, dur, false)
                     }
@@ -1047,12 +1159,16 @@ fun MoviePlayerScreen(
 
               Surface(
                 onClick = {
-                  seekSmoothly(exoPlayer.currentPosition + 10_000L)
+                  controlsInteractionTick++
+                  val base = exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+                  seekSmoothly(base + 10_000L)
+                  gestureHudType = GestureHudType.DOUBLE_TAP_SEEK
+                  gestureHudValue = "+10s"
                 },
                 shape = CircleShape,
                 color = Color(0xAA171D26),
                 border = BorderStroke(1.dp, MoBorderSubtle),
-                modifier = Modifier.size(46.dp),
+                modifier = Modifier.size(48.dp).testTag("player_forward_10_button"),
               ) {
                 Box(contentAlignment = Alignment.Center) {
                   Icon(Icons.Filled.FastForward, contentDescription = "Forward 10s", tint = MoTextPrimary, modifier = Modifier.size(22.dp))
@@ -1060,13 +1176,15 @@ fun MoviePlayerScreen(
               }
             }
 
-            // Right: Orientation Toggle
             Surface(
-              onClick = { isLandscape = !isLandscape },
+              onClick = {
+                controlsInteractionTick++
+                isLandscape = !isLandscape
+              },
               shape = CircleShape,
               color = Color(0xAA171D26),
               border = BorderStroke(1.dp, MoBorderSubtle),
-              modifier = Modifier.size(40.dp),
+              modifier = Modifier.size(42.dp).testTag("player_fullscreen_button"),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -1087,7 +1205,10 @@ fun MoviePlayerScreen(
   if (showTrackDialog) {
     val tracks: Tracks = exoPlayer.currentTracks
     val audioTracks = Media3PlaybackManager.extractAudioTracks(tracks)
-    Dialog(onDismissRequest = { showTrackDialog = false }) {
+    Dialog(onDismissRequest = {
+      showTrackDialog = false
+      controlsInteractionTick++
+    }) {
       Surface(shape = RoundedCornerShape(20.dp), color = MoSurfaceRaised, border = BorderStroke(1.dp, MoBorderSubtle)) {
         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
           Text("Audio & Subtitles", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
@@ -1111,6 +1232,7 @@ fun MoviePlayerScreen(
                 onClick = {
                   Media3PlaybackManager.selectAudioTrack(exoPlayer, tracks, t.groupIndex)
                   showTrackDialog = false
+                  controlsInteractionTick++
                 },
                 shape = RoundedCornerShape(12.dp),
                 color = if (t.isSelected) MoOrangePrimary.copy(alpha = 0.16f) else MoSurfaceSecondary,
@@ -1125,7 +1247,14 @@ fun MoviePlayerScreen(
               }
             }
           }
-          MovieOrbitPrimaryButton(text = "Done", onClick = { showTrackDialog = false }, modifier = Modifier.fillMaxWidth())
+          MovieOrbitPrimaryButton(
+            text = "Done",
+            onClick = {
+              showTrackDialog = false
+              controlsInteractionTick++
+            },
+            modifier = Modifier.fillMaxWidth(),
+          )
         }
       }
     }
@@ -1137,5 +1266,5 @@ private fun formatMillis(ms: Long): String {
   val hrs = totalSec / 3600L
   val mins = (totalSec % 3600L) / 60L
   val secs = totalSec % 60L
-  return String.format("%d:%02d:%02d", hrs, mins, secs)
+  return String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
 }

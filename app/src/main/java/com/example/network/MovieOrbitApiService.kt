@@ -59,6 +59,9 @@ interface MovieOrbitApiService {
   @GET("movies")
   suspend fun listMovies(@Query("q") query: String? = null): Response<MoviesListResponseDto>
 
+  @GET("movies/{id}")
+  suspend fun getMovieDetails(@Path("id") movieId: String): Response<MovieDetailResponseDto>
+
   @GET("recommendations")
   suspend fun getRecommendations(): Response<MoviesListResponseDto>
 

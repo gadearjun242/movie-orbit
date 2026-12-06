@@ -242,6 +242,36 @@ class MovieOrbitRepository(
     true
   }
 
+  suspend fun refreshMovieDetails(movieId: String): Boolean = withContext(Dispatchers.IO) {
+    if (movieId.isBlank()) return@withContext false
+    val baseUrl = sessionStore.apiBaseUrl.first()
+    val api = networkClient.serviceFor(baseUrl)
+    val res = runCatching { api.getMovieDetails(movieId) }.getOrNull() ?: return@withContext false
+    if (!res.isSuccessful) return@withContext false
+    val body = res.body() ?: return@withContext false
+    val entities = buildList {
+      add(body.movie.toEntity())
+      body.related.forEach { add(it.toEntity()) }
+    }
+    db.movieDao().upsertAll(entities)
+
+    if (!cryptoVault.getAccessToken().isNullOrBlank()) {
+      val pendingFav = db.syncOutboxDao().listPending().any {
+        it.targetId == movieId &&
+          (it.operationType == SyncOutboxWorker.OP_FAVORITE_ADD || it.operationType == SyncOutboxWorker.OP_FAVORITE_REMOVE)
+      }
+      if (!pendingFav) {
+        val currentlyFav = db.favoriteDao().isFavorite(movieId)
+        if (body.movie.isFavorite && !currentlyFav) {
+          db.favoriteDao().insert(FavoriteEntity(movieId = movieId))
+        } else if (!body.movie.isFavorite && currentlyFav) {
+          db.favoriteDao().deleteByMovieId(movieId)
+        }
+      }
+    }
+    true
+  }
+
   suspend fun syncCatalogueAndAccount(): Boolean = withContext(Dispatchers.IO) {
     val baseUrl = sessionStore.apiBaseUrl.first()
     val api = networkClient.serviceFor(baseUrl)
@@ -614,19 +644,32 @@ class MovieOrbitRepository(
     _userProfile.value = UserProfile(displayName, username, avatarUrl, isSignedIn = true)
   }
 
-  fun toggleFavorite(movieId: String) {
-    repoScope.launch {
-      val currentlyFav = db.favoriteDao().isFavorite(movieId)
-      if (currentlyFav) {
-        db.favoriteDao().deleteByMovieId(movieId)
-      } else {
-        db.favoriteDao().insert(FavoriteEntity(movieId = movieId))
-      }
+  suspend fun toggleFavorite(movieId: String): Boolean = withContext(Dispatchers.IO) {
+    val currentlyFav = db.favoriteDao().isFavorite(movieId)
+    val nextFav = !currentlyFav
+    if (nextFav) {
+      db.favoriteDao().insert(FavoriteEntity(movieId = movieId))
+    } else {
+      db.favoriteDao().deleteByMovieId(movieId)
+    }
+
+    var syncedDirectly = false
+    if (!cryptoVault.getAccessToken().isNullOrBlank()) {
+      val baseUrl = sessionStore.apiBaseUrl.first()
+      val api = networkClient.serviceFor(baseUrl)
+      val res = runCatching {
+        if (nextFav) api.addFavorite(movieId) else api.removeFavorite(movieId)
+      }.getOrNull()
+      syncedDirectly = res?.isSuccessful == true
+    }
+
+    if (!syncedDirectly) {
       enqueueOutbox(
-        operationType = if (currentlyFav) SyncOutboxWorker.OP_FAVORITE_REMOVE else SyncOutboxWorker.OP_FAVORITE_ADD,
+        operationType = if (nextFav) SyncOutboxWorker.OP_FAVORITE_ADD else SyncOutboxWorker.OP_FAVORITE_REMOVE,
         targetId = movieId,
       )
     }
+    nextFav
   }
 
   fun saveWatchProgress(movieId: String, positionMs: Long, durationMs: Long, completed: Boolean) {
@@ -765,15 +808,25 @@ class MovieOrbitRepository(
       }
     }
 
-    if (tdlibHost.isReady() && channelId.isNotBlank() && messageId > 0L) {
-      return@withContext PlaybackSourceInfo(
-        uri = TdlibStreamingDataSource.buildStreamUri(channelId, messageId),
-        isOfflineFile = false,
-        authHeaderValue = null,
-        isTdlibDirect = true,
-      )
+    val channelIdLong = channelId.trim().toLongOrNull()
+    if (tdlibHost.isReady() && channelIdLong != null && messageId > 0L) {
+      val tdlibVerified = runCatching {
+        tdlibHost.resolveChannelVideoFile(channelIdLong, messageId)
+      }.isSuccess
+      if (tdlibVerified) {
+        return@withContext PlaybackSourceInfo(
+          uri = TdlibStreamingDataSource.buildStreamUri(channelIdLong.toString(), messageId),
+          isOfflineFile = false,
+          authHeaderValue = null,
+          isTdlibDirect = true,
+        )
+      }
     }
 
+    resolveHttpFallbackSource(movieId)
+  }
+
+  suspend fun resolveHttpFallbackSource(movieId: String): PlaybackSourceInfo = withContext(Dispatchers.IO) {
     val baseUrl = MovieOrbitNetworkClient.normalizeApiBaseUrl(sessionStore.apiBaseUrl.first())
     val token = cryptoVault.getAccessToken()
     PlaybackSourceInfo(
@@ -784,7 +837,11 @@ class MovieOrbitRepository(
     )
   }
 
-  suspend fun startDownload(movieId: String, title: String) = withContext(Dispatchers.IO) {
+  suspend fun startDownload(
+    movieId: String,
+    title: String,
+    posterUrl: String? = null,
+  ) = withContext(Dispatchers.IO) {
     val existing = db.downloadRecordDao().findByMovieId(movieId)
     if (existing != null && existing.status == "COMPLETED" && File(existing.localFilePath).exists()) {
       return@withContext
@@ -792,20 +849,44 @@ class MovieOrbitRepository(
     if (existing != null && (existing.status == "QUEUED" || existing.status == "DOWNLOADING")) {
       return@withContext
     }
+    val resolvedPoster = posterUrl ?: existing?.posterUrl ?: db.movieDao().findById(movieId)?.posterUrl
+    val partFile = File(File(appContext.filesDir, "offline_movies"), "$movieId.mp4.part")
+    val resumedBytes = if (partFile.exists()) partFile.length() else (existing?.downloadedBytes ?: 0L)
     val wifiOnly = sessionStore.userPreferences.first().wifiOnlyDownloads
     db.downloadRecordDao().upsert(
       DownloadRecordEntity(
         movieId = movieId,
         title = title,
-        localFilePath = "",
-        sha256Checksum = "",
-        downloadedBytes = existing?.downloadedBytes ?: 0L,
+        localFilePath = if (partFile.exists()) partFile.absolutePath else "",
+        sha256Checksum = existing?.sha256Checksum.orEmpty(),
+        downloadedBytes = resumedBytes,
         totalBytes = existing?.totalBytes ?: 0L,
         status = "QUEUED",
         workRequestId = MovieDownloadWorker.uniqueWorkName(movieId),
+        posterUrl = resolvedPoster,
+        speedBytesPerSec = 0L,
+        errorMessage = "",
       )
     )
-    MovieDownloadWorker.enqueue(appContext, movieId, title, wifiOnly)
+    MovieDownloadWorker.enqueue(appContext, movieId, title, wifiOnly, resolvedPoster)
+  }
+
+  suspend fun pauseDownload(movieId: String) = withContext(Dispatchers.IO) {
+    MovieDownloadWorker.cancel(appContext, movieId)
+    val existing = db.downloadRecordDao().findByMovieId(movieId) ?: return@withContext
+    if (existing.status == "COMPLETED") return@withContext
+    val partFile = File(File(appContext.filesDir, "offline_movies"), "$movieId.mp4.part")
+    val bytes = if (partFile.exists()) partFile.length() else existing.downloadedBytes
+    db.downloadRecordDao().upsert(
+      existing.copy(
+        localFilePath = if (partFile.exists()) partFile.absolutePath else existing.localFilePath,
+        downloadedBytes = bytes,
+        status = "PAUSED",
+        speedBytesPerSec = 0L,
+        errorMessage = "Paused by user",
+        updatedAtMs = System.currentTimeMillis(),
+      )
+    )
   }
 
   suspend fun cancelDownload(movieId: String) = withContext(Dispatchers.IO) {

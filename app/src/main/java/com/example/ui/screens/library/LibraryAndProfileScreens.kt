@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
@@ -196,10 +197,12 @@ fun ProfileScreen(
   profile: UserProfile,
   channelInfo: PersonalChannelInfo,
   hasUnreadNotifications: Boolean,
+  activeDownloadsCount: Int = 0,
   isRefreshing: Boolean = false,
   onRefresh: () -> Unit = {},
   onSearchClick: () -> Unit,
   onTelegramAccountClick: () -> Unit,
+  onDownloadsClick: () -> Unit = {},
   onWatchHistoryClick: () -> Unit,
   onPreferencesClick: () -> Unit,
   onNotificationsClick: () -> Unit,
@@ -318,6 +321,13 @@ fun ProfileScreen(
         modifier = Modifier.fillMaxWidth(),
       ) {
         Column {
+          ProfileMenuRow(
+            icon = Icons.Filled.Download,
+            title = "Downloads",
+            showBadgeDot = activeDownloadsCount > 0,
+            onClick = onDownloadsClick,
+          )
+          HorizontalDivider(color = MoBorderSubtle)
           ProfileMenuRow(icon = Icons.Filled.History, title = "Watch history", onClick = onWatchHistoryClick)
           HorizontalDivider(color = MoBorderSubtle)
           ProfileMenuRow(icon = Icons.Filled.Tune, title = "My preferences", onClick = onPreferencesClick)

@@ -69,6 +69,9 @@ data class DownloadRecordEntity(
   val status: String,
   val workRequestId: String,
   val updatedAtMs: Long = System.currentTimeMillis(),
+  val posterUrl: String? = null,
+  val speedBytesPerSec: Long = 0L,
+  val errorMessage: String = "",
 )
 
 @Entity(tableName = "sync_outbox")

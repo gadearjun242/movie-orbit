@@ -40,6 +40,7 @@ import com.example.ui.screens.discovery.MoviesBrowseScreen
 import com.example.ui.screens.discovery.SearchFiltersScreen
 import com.example.ui.screens.discovery.SearchResultsScreen
 import com.example.ui.screens.discovery.SearchScreen
+import com.example.ui.screens.library.DownloadsScreen
 import com.example.ui.screens.library.FavoritesScreen
 import com.example.ui.screens.library.MyPreferencesScreen
 import com.example.ui.screens.library.ProfileScreen
@@ -168,7 +169,8 @@ fun MovieOrbitApp(
             }
             "notifications" -> navController.navigate(MovieOrbitRoutes.NOTIFICATIONS)
             "telegram" -> navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT)
-            "history", "downloads" -> navController.navigate(MovieOrbitRoutes.WATCH_HISTORY)
+            "history" -> navController.navigate(MovieOrbitRoutes.WATCH_HISTORY)
+            "downloads" -> navController.navigate(MovieOrbitRoutes.DOWNLOADS)
             "home" -> navController.navigate(MovieOrbitRoutes.HOME)
           }
         }
@@ -469,12 +471,21 @@ fun MovieOrbitApp(
           arguments = listOf(navArgument("movieId") { type = NavType.StringType }),
         ) { entry ->
           val movieId = entry.arguments?.getString("movieId").orEmpty()
-          val movie = viewModel.findMovieById(movieId)
-          val downloadRec = downloads.firstOrNull { it.movieId == movieId }
+          LaunchedEffect(movieId) {
+            viewModel.refreshMovieDetails(movieId)
+          }
+          val movie = remember(movies, movieId) { movies.firstOrNull { it.id == movieId } }
+          val relatedMovies = remember(movies, movie) {
+            if (movie == null) emptyList()
+            else movies.filter { candidate ->
+              candidate.id != movie.id && candidate.genres.any { movie.genres.contains(it) }
+            }
+          }
+          val downloadRec = remember(downloads, movieId) { downloads.firstOrNull { it.movieId == movieId } }
           val detailsBanner = activeAds.firstOrNull { it.placement == "BANNER_DETAILS" }
           MovieDetailsScreen(
             movie = movie,
-            relatedMovies = viewModel.relatedMoviesFor(movie),
+            relatedMovies = relatedMovies,
             downloadRecord = downloadRec,
             bannerAd = detailsBanner,
             onAdImpression = { ad -> viewModel.recordAdEvent(ad.id, "IMPRESSION", movieId, "", 0) },
@@ -482,7 +493,9 @@ fun MovieOrbitApp(
             onBackClick = { navController.popBackStack() },
             onPlayClick = { id -> navController.navigate(MovieOrbitRoutes.moviePlayer(id)) },
             onDownloadClick = viewModel::requestDownload,
+            onPauseDownloadClick = viewModel::pauseDownload,
             onCancelDownloadClick = viewModel::cancelOrRemoveDownload,
+            onOpenDownloadsClick = { navController.navigate(MovieOrbitRoutes.DOWNLOADS) },
             onFavoriteToggle = viewModel::toggleFavorite,
             onRemindMeClick = viewModel::remindMeWhenAvailable,
             onRelatedMovieClick = { relatedId ->
@@ -496,11 +509,12 @@ fun MovieOrbitApp(
           arguments = listOf(navArgument("movieId") { type = NavType.StringType }),
         ) { entry ->
           val movieId = entry.arguments?.getString("movieId").orEmpty()
-          val movie = viewModel.findMovieById(movieId)
+          val movie = remember(movies, movieId) { movies.firstOrNull { it.id == movieId } }
           MoviePlayerScreen(
             movie = movie,
             activeAds = activeAds,
             resolveSource = viewModel::resolvePlaybackSource,
+            resolveHttpFallback = viewModel::resolveHttpFallbackSource,
             loadInitialProgressMs = viewModel::loadInitialProgressMs,
             loadAdSessionState = viewModel::loadAdSessionState,
             saveAdSessionState = viewModel::saveAdSessionState,
@@ -524,14 +538,19 @@ fun MovieOrbitApp(
         }
 
         composable(MovieOrbitRoutes.PROFILE) {
+          val activeDlCount = remember(downloads) {
+            downloads.count { it.status == com.example.model.DownloadStatus.DOWNLOADING || it.status == com.example.model.DownloadStatus.QUEUED }
+          }
           ProfileScreen(
             profile = userProfile,
             channelInfo = personalChannel,
             hasUnreadNotifications = hasUnreadNotifications,
+            activeDownloadsCount = activeDlCount,
             isRefreshing = isRefreshing,
             onRefresh = { viewModel.refreshLibrary(showFeedback = true) },
             onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
             onTelegramAccountClick = { navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT) },
+            onDownloadsClick = { navController.navigate(MovieOrbitRoutes.DOWNLOADS) },
             onWatchHistoryClick = { navController.navigate(MovieOrbitRoutes.WATCH_HISTORY) },
             onPreferencesClick = { navController.navigate(MovieOrbitRoutes.MY_PREFERENCES) },
             onNotificationsClick = { navController.navigate(MovieOrbitRoutes.NOTIFICATIONS) },
@@ -543,6 +562,23 @@ fun MovieOrbitApp(
               navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
             },
             onConfirmSignOut = ::navigateSignOutToLogin,
+          )
+        }
+
+        composable(MovieOrbitRoutes.DOWNLOADS) {
+          DownloadsScreen(
+            downloads = downloads,
+            wifiOnlyDownloads = userPreferences.wifiOnlyDownloads,
+            onToggleWifiOnly = { enabled ->
+              viewModel.saveUserPreferences(userPreferences.copy(wifiOnlyDownloads = enabled))
+            },
+            onBackClick = { navController.popBackStack() },
+            onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },
+            onPlayClick = { id -> navController.navigate(MovieOrbitRoutes.moviePlayer(id)) },
+            onPauseClick = viewModel::pauseDownload,
+            onResumeClick = viewModel::requestDownload,
+            onCancelOrDeleteClick = viewModel::cancelOrRemoveDownload,
+            onDiscoverClick = { navigateTopTab(BottomNavTab.MOVIES) },
           )
         }
 

@@ -45,7 +45,13 @@ class MovieOrbitViewModel(
 ) : ViewModel() {
 
   val movies: StateFlow<List<Movie>> = repository.movies
-  val recommendedMovies: StateFlow<List<Movie>> = repository.recommendedMovies
+  val recommendedMovies: StateFlow<List<Movie>> = combine(
+    repository.recommendedMovies,
+    repository.movies,
+  ) { recs, allMovies ->
+    val byId = allMovies.associateBy { it.id }
+    recs.map { rec -> byId[rec.id]?.let { rec.copy(isFavorite = it.isFavorite) } ?: rec }
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
   val favorites: StateFlow<List<Movie>> = repository.movies
     .map { list -> list.filter { it.isFavorite } }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -606,7 +612,18 @@ class MovieOrbitViewModel(
   }
 
   fun toggleFavorite(movieId: String) {
-    repository.toggleFavorite(movieId)
+    viewModelScope.launch {
+      val nowFavorite = repository.toggleFavorite(movieId)
+      _snackbarMessages.tryEmit(
+        if (nowFavorite) "Added to favorites." else "Removed from favorites."
+      )
+    }
+  }
+
+  fun refreshMovieDetails(movieId: String) {
+    viewModelScope.launch {
+      repository.refreshMovieDetails(movieId)
+    }
   }
 
   fun saveUserPreferences(prefs: UserPreferences) {
@@ -686,10 +703,20 @@ class MovieOrbitViewModel(
   }
 
   fun requestDownload(movieId: String) {
-    val movie = repository.findMovieById(movieId) ?: return
+    val movie = repository.findMovieById(movieId)
+    val existingDownload = downloads.value.firstOrNull { it.movieId == movieId }
+    val title = movie?.title ?: existingDownload?.title ?: return
+    val posterUrl = movie?.posterUrl ?: existingDownload?.posterUrl
     viewModelScope.launch {
-      repository.startDownload(movieId = movie.id, title = movie.title)
-      _snackbarMessages.tryEmit("Queued offline download for ${movie.title}.")
+      repository.startDownload(movieId = movieId, title = title, posterUrl = posterUrl)
+      _snackbarMessages.tryEmit("Queued offline download for $title.")
+    }
+  }
+
+  fun pauseDownload(movieId: String) {
+    viewModelScope.launch {
+      repository.pauseDownload(movieId)
+      _snackbarMessages.tryEmit("Download paused.")
     }
   }
 
@@ -702,6 +729,9 @@ class MovieOrbitViewModel(
 
   suspend fun resolvePlaybackSource(movieId: String): MovieOrbitRepository.PlaybackSourceInfo =
     repository.resolvePlaybackSource(movieId)
+
+  suspend fun resolveHttpFallbackSource(movieId: String): MovieOrbitRepository.PlaybackSourceInfo =
+    repository.resolveHttpFallbackSource(movieId)
 
   suspend fun loadInitialProgressMs(movieId: String): Long =
     repository.findWatchProgress(movieId)?.watchedPositionMs ?: 0L

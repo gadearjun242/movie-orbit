@@ -147,6 +147,11 @@ data class MoviesListResponseDto(
   val total: Int = 0,
 )
 
+data class MovieDetailResponseDto(
+  val movie: MovieDto,
+  val related: List<MovieDto> = emptyList(),
+)
+
 data class DownloadManifestDto(
   val movieId: String,
   val fileName: String,

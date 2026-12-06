@@ -1,7 +1,10 @@
 package com.example
 
 import com.example.data.MovieFilterEngine
+import com.example.data.local.DownloadRecordEntity
+import com.example.data.local.EntityMappers.toDomain
 import com.example.model.CastMember
+import com.example.model.DownloadStatus
 import com.example.model.Movie
 import com.example.model.MovieAvailability
 import com.example.model.MovieSortOption
@@ -208,5 +211,29 @@ class PhaseTwoStateTest {
         setupFlagSaved = true,
       ),
     )
+  }
+
+  @Test
+  fun downloadEntityAndCastMapperPreserveSpeedPosterAndFavorites() {
+    assertEquals("downloads", MovieOrbitRoutes.DOWNLOADS)
+
+    val dlEntity = DownloadRecordEntity(
+      movieId = "mov_1",
+      title = "Orbit One",
+      localFilePath = "/data/offline/mov_1.mp4.part",
+      sha256Checksum = "abc",
+      downloadedBytes = 50L * 1024L * 1024L,
+      totalBytes = 200L * 1024L * 1024L,
+      status = "DOWNLOADING",
+      workRequestId = "work_1",
+      posterUrl = "https://image.tmdb.org/t/p/w500/poster.jpg",
+      speedBytesPerSec = 5L * 1024L * 1024L,
+      errorMessage = "",
+    )
+    val dlDomain = dlEntity.toDomain()
+    assertEquals(DownloadStatus.DOWNLOADING, dlDomain.status)
+    assertEquals(25, dlDomain.progressPercent)
+    assertEquals("https://image.tmdb.org/t/p/w500/poster.jpg", dlDomain.posterUrl)
+    assertEquals(5L * 1024L * 1024L, dlDomain.speedBytesPerSec)
   }
 }

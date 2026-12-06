@@ -28,6 +28,7 @@ object MovieOrbitRoutes {
 
   // Library, account & settings
   const val WATCH_HISTORY = "watch_history"
+  const val DOWNLOADS = "downloads"
   const val MY_PREFERENCES = "my_preferences"
   const val NOTIFICATIONS = "notifications"
   const val SETTINGS = "settings"

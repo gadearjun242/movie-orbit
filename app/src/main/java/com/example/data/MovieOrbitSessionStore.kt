@@ -42,7 +42,10 @@ class MovieOrbitSessionStore(private val context: Context) {
   val apiBaseUrl: Flow<String> =
     context.appPreferencesDataStore.data.map { prefs ->
       val stored = prefs[KEY_API_BASE_URL]
-      if (stored.isNullOrBlank() || stored == "http://10.0.2.2:3000/api/v1") {
+      if (stored.isNullOrBlank() ||
+        stored == "http://10.0.2.2:3000/api/v1" ||
+        stored == "http://localhost:3000/api/v1"
+      ) {
         BuildConfig.API_BASE_URL
       } else {
         stored

@@ -153,6 +153,9 @@ data class DownloadRecord(
   val downloadedBytes: Long,
   val totalBytes: Long,
   val status: DownloadStatus,
+  val posterUrl: String? = null,
+  val speedBytesPerSec: Long = 0L,
+  val errorMessage: String = "",
 )
 
 data class BackendConnectionConfig(

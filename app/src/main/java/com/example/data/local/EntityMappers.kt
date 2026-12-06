@@ -148,6 +148,9 @@ object EntityMappers {
       downloadedBytes = downloadedBytes,
       totalBytes = totalBytes,
       status = parsedStatus,
+      posterUrl = posterUrl,
+      speedBytesPerSec = speedBytesPerSec,
+      errorMessage = errorMessage,
     )
   }
 }

@@ -12,15 +12,17 @@ import androidx.media3.datasource.DataSpec
 import com.example.telegram.TdlibChannelVideoFile
 import com.example.telegram.TdlibClientHost
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
 /**
  * Custom AndroidX Media3 DataSource bridging ExoPlayer seek/read byte offsets directly to
- * TDLib's native synchronous byte-range downloader (TdlibClientHost.downloadByteSlice).
+ * TDLib's pipelined 8 MB asynchronous streaming engine (TdlibClientHost.downloadStreamSlice).
  *
- * Enables instant start-up and scrubbing on movie files up to Telegram's 2 GB free limit
- * from the user's personal private channel with <2 MB peak streaming buffer memory.
+ * - Aborts in-flight waits immediately when closed/seeked via AtomicBoolean [closed] so rapid
+ *   scrubbing and pause/resume cycles never pile up stale Telegram requests.
+ * - Wrapped upstream of Media3's 512 MB SimpleCache for instant 5+ minute replay/scrubbing.
  *
  * URI format: tdlib://channel/{telegramChannelId}/msg/{botServerMessageId}
  */
@@ -50,7 +52,6 @@ class TdlibStreamingDataSource(
       if (!trimmed.startsWith(prefix)) return null
       val remainder = trimmed.removePrefix(prefix).substringBefore('?').substringBefore('#')
       val segments = remainder.split('/').filter { it.isNotEmpty() }
-      // Expected segments: [channelId, "msg", messageId]
       if (segments.size < 3 || segments[1] != "msg") return null
       val channelId = segments[0].toLongOrNull() ?: return null
       val messageId = segments[2].toLongOrNull() ?: return null
@@ -68,8 +69,10 @@ class TdlibStreamingDataSource(
   private var position: Long = 0L
   private var bytesRemaining: Long = C.LENGTH_UNSET.toLong()
   private var opened: Boolean = false
+  private val closed = AtomicBoolean(false)
 
   override fun open(dataSpec: DataSpec): Long {
+    closed.set(false)
     val uri = dataSpec.uri
     val (channelId, serverMsgId) = parseChannelAndMessage(uri)
       ?: throw IOException("Unsupported TDLib stream URI: $uri")
@@ -77,8 +80,14 @@ class TdlibStreamingDataSource(
     transferInitializing(dataSpec)
     activeUri = uri
 
-    val resolved = runBlocking(Dispatchers.IO) {
-      tdlibHost.resolveChannelVideoFile(channelId, serverMsgId)
+    val resolved = try {
+      runBlocking(Dispatchers.IO) {
+        tdlibHost.resolveChannelVideoFile(channelId, serverMsgId)
+      }
+    } catch (io: IOException) {
+      throw io
+    } catch (t: Throwable) {
+      throw IOException(t.message ?: "Unable to open TDLib stream", t)
     }
     activeFile = resolved
     position = dataSpec.position
@@ -103,7 +112,7 @@ class TdlibStreamingDataSource(
 
   override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
     if (length == 0) return 0
-    if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+    if (bytesRemaining == 0L || closed.get()) return C.RESULT_END_OF_INPUT
     val file = activeFile ?: throw IOException("TDLib file metadata unavailable.")
 
     val toRead = if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
@@ -113,13 +122,20 @@ class TdlibStreamingDataSource(
     }
     if (toRead <= 0) return C.RESULT_END_OF_INPUT
 
-    val slice = runBlocking(Dispatchers.IO) {
-      tdlibHost.downloadByteSlice(
-        fileId = file.fileId,
-        offset = position,
-        length = toRead,
-        totalSize = file.totalSize,
-      )
+    val slice = try {
+      runBlocking(Dispatchers.IO) {
+        tdlibHost.downloadStreamSlice(
+          fileId = file.fileId,
+          offset = position,
+          length = toRead,
+          totalSize = file.totalSize,
+          isCancelled = { closed.get() || Thread.currentThread().isInterrupted },
+        )
+      }
+    } catch (io: IOException) {
+      throw io
+    } catch (t: Throwable) {
+      throw IOException(t.message ?: "TDLib read interrupted", t)
     }
     if (slice.isEmpty()) {
       return C.RESULT_END_OF_INPUT
@@ -137,6 +153,7 @@ class TdlibStreamingDataSource(
   override fun getUri(): Uri? = activeUri
 
   override fun close() {
+    closed.set(true)
     activeUri = null
     activeFile = null
     if (opened) {
