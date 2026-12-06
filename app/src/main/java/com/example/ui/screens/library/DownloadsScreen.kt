@@ -160,7 +160,11 @@ fun DownloadsScreen(
             ) {
               Column(modifier = Modifier.weight(1f)) {
                 Text("Download over Wi-Fi only", style = MaterialTheme.typography.titleSmall, color = MoTextPrimary)
-                Text("Saves mobile data for large movies", style = MaterialTheme.typography.bodySmall, color = MoTextMuted)
+                Text(
+                  text = "Mobile data & Wi-Fi enabled by default. Turn on for Wi-Fi only.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MoTextMuted,
+                )
               }
               Switch(
                 checked = wifiOnlyDownloads,

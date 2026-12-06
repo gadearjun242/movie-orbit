@@ -195,7 +195,7 @@ data class PreferencesDto(
   val preferredLanguages: List<String> = emptyList(),
   val dismissedMovieIds: List<String> = emptyList(),
   val playbackQuality: String = "Auto quality",
-  val wifiOnlyDownloads: Boolean = true,
+  val wifiOnlyDownloads: Boolean = false,
   val notificationsEnabled: Boolean = true,
   val recommendationsConsent: Boolean = true,
   val analyticsConsent: Boolean = false,

@@ -487,7 +487,7 @@ fun WatchHistoryScreen(
                     DownloadStatus.QUEUED -> "Queued for download"
                     DownloadStatus.DOWNLOADING -> "Downloading · ${dl.progressPercent}%"
                     DownloadStatus.COMPLETED -> "Ready to watch offline"
-                    DownloadStatus.PAUSED -> "Paused (waiting for Wi-Fi)"
+                    DownloadStatus.PAUSED -> dl.errorMessage.ifBlank { "Paused · ${dl.progressPercent}%" }
                     DownloadStatus.FAILED -> "Download interrupted"
                   }
                   Text(statusText, style = MaterialTheme.typography.bodySmall, color = MoTextSecondary)

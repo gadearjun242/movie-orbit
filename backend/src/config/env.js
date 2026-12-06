@@ -59,6 +59,8 @@ export function loadEnv(source = process.env) {
     tmdbApiKey: source.TMDB_API_KEY || '',
     tmdbBaseUrl: source.TMDB_BASE_URL || 'https://api.themoviedb.org/3',
     fcmProjectId: source.FCM_PROJECT_ID || '',
+    fcmServiceAccountJsonBase64: source.FCM_SERVICE_ACCOUNT_JSON_BASE64 || '',
+    fcmServiceAccountJson: source.FCM_SERVICE_ACCOUNT_JSON || '',
     adAssetBaseUrl: source.AD_ASSET_BASE_URL || '',
     adminBootstrapEmail: source.ADMIN_BOOTSTRAP_EMAIL || '',
     adminBootstrapPassword: source.ADMIN_BOOTSTRAP_PASSWORD || '',
@@ -67,12 +69,16 @@ export function loadEnv(source = process.env) {
 }
 
 export function getConfigDiagnostics(env) {
+  const hasServiceAccount = Boolean(
+    (env.fcmServiceAccountJson && env.fcmServiceAccountJson.includes('private_key')) ||
+      (env.fcmServiceAccountJsonBase64 && env.fcmServiceAccountJsonBase64.length > 16)
+  );
   return {
     mongoConfigured: Boolean(env.mongoUri),
     telegramMtprotoConfigured: Boolean(env.telegramApiId && env.telegramApiHash),
     telegramBotConfigured: Boolean(env.telegramBotToken && env.telegramWebhookSecret),
     tmdbConfigured: Boolean(env.tmdbApiKey),
-    fcmConfigured: Boolean(env.fcmProjectId),
+    fcmConfigured: Boolean(env.fcmProjectId || hasServiceAccount),
     adsCdnConfigured: Boolean(env.adAssetBaseUrl)
   };
 }

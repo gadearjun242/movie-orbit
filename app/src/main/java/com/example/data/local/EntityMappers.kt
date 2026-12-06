@@ -124,8 +124,7 @@ object EntityMappers {
     )
 
   fun NotificationEntity.toDomain(): NotificationItem {
-    val parsedKind = runCatching { NotificationKind.valueOf(kind) }
-      .getOrDefault(NotificationKind.NEW_MOVIE)
+    val parsedKind = parseNotificationKind(kind, hasMovieTarget = !targetMovieId.isNullOrBlank())
     return NotificationItem(
       id = id,
       title = title,
@@ -136,6 +135,19 @@ object EntityMappers {
       targetMovieId = targetMovieId,
       targetRoute = targetRoute,
     )
+  }
+
+  fun parseNotificationKind(rawKind: String?, hasMovieTarget: Boolean = false): NotificationKind {
+    val normalized = rawKind.orEmpty().trim().uppercase()
+    return when (normalized) {
+      "NEW_MOVIE", "NEW_RELEASE", "MOVIE_ADDED", "MOVIE_PUBLISHED" -> NotificationKind.NEW_MOVIE
+      "FAVORITE_UPDATE", "FAVORITE", "FAVOURITE" -> NotificationKind.FAVORITE_UPDATE
+      "TELEGRAM_ACCOUNT", "ACCOUNT", "CHANNEL", "CHANNEL_UPDATE" -> NotificationKind.TELEGRAM_ACCOUNT
+      "DOWNLOAD_COMPLETE", "DOWNLOAD", "OFFLINE_READY" -> NotificationKind.DOWNLOAD_COMPLETE
+      "RECOMMENDATION", "FOR_YOU", "SUGGESTION" -> NotificationKind.RECOMMENDATION
+      "ANNOUNCEMENT", "SYSTEM", "PROMO", "ADMIN", "ADMIN_MESSAGE", "GENERAL" -> NotificationKind.ANNOUNCEMENT
+      else -> if (hasMovieTarget) NotificationKind.NEW_MOVIE else NotificationKind.ANNOUNCEMENT
+    }
   }
 
   fun DownloadRecordEntity.toDomain(): DownloadRecord {

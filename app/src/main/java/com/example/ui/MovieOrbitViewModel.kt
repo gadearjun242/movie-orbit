@@ -84,6 +84,9 @@ class MovieOrbitViewModel(
   val setupCompleted: StateFlow<Boolean> = sessionStore.setupCompleted
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+  val notificationPermissionRequested: StateFlow<Boolean?> = sessionStore.notificationPermissionRequested
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
   private val _telegramAuthState = MutableStateFlow(TelegramAuthUiState.DEFAULT)
   val telegramAuthState: StateFlow<TelegramAuthUiState> = _telegramAuthState.asStateFlow()
 
@@ -629,6 +632,18 @@ class MovieOrbitViewModel(
   fun saveUserPreferences(prefs: UserPreferences) {
     repository.enqueuePreferencesSync(prefs)
     _snackbarMessages.tryEmit("Preferences saved.")
+  }
+
+  fun onNotificationPermissionResult(granted: Boolean) {
+    viewModelScope.launch {
+      sessionStore.markNotificationPermissionRequested(true)
+      val current = sessionStore.userPreferences.first()
+      if (current.notificationsEnabled != granted) {
+        repository.enqueuePreferencesSync(current.copy(notificationsEnabled = granted))
+      } else {
+        repository.syncFcmRegistrationAndTopics()
+      }
+    }
   }
 
   fun updateSearchQuery(query: String) {

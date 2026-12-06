@@ -2,17 +2,21 @@ package com.example
 
 import com.example.data.MovieFilterEngine
 import com.example.data.local.DownloadRecordEntity
+import com.example.data.local.EntityMappers
 import com.example.data.local.EntityMappers.toDomain
+import com.example.downloads.DownloadProgressFormatter
 import com.example.model.CastMember
 import com.example.model.DownloadStatus
 import com.example.model.Movie
 import com.example.model.MovieAvailability
 import com.example.model.MovieSortOption
+import com.example.model.NotificationKind
 import com.example.model.PersonalChannelInfo
 import com.example.model.PersonalChannelState
 import com.example.model.SearchFilterState
 import com.example.model.UserPreferences
 import com.example.model.UserProfile
+import com.example.notifications.NotificationDeepLinkRouter
 import com.example.ui.navigation.MovieOrbitRoutes
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -235,5 +239,62 @@ class PhaseTwoStateTest {
     assertEquals(25, dlDomain.progressPercent)
     assertEquals("https://image.tmdb.org/t/p/w500/poster.jpg", dlDomain.posterUrl)
     assertEquals(5L * 1024L * 1024L, dlDomain.speedBytesPerSec)
+  }
+
+  @Test
+  fun downloadsDefaultToMobileDataAndProgressFormatsPercentageAndMegabytes() {
+    val defaultPrefs = UserPreferences()
+    assertFalse(defaultPrefs.wifiOnlyDownloads)
+
+    val halfProgress = DownloadProgressFormatter.buildProgressText(
+      downloadedBytes = 344L * 1024L * 1024L,
+      totalBytes = 820L * 1024L * 1024L,
+      progressPercent = 42,
+      speedBytesPerSec = 4L * 1024L * 1024L,
+    )
+    assertTrue(halfProgress.startsWith("42%"))
+    assertTrue(halfProgress.contains("344.0 MB / 820.0 MB"))
+    assertTrue(halfProgress.contains("4.0 MB/s"))
+
+    val preparingProgress = DownloadProgressFormatter.buildProgressText(
+      downloadedBytes = 0L,
+      totalBytes = 0L,
+      progressPercent = 0,
+      speedBytesPerSec = 0L,
+    )
+    assertEquals("Preparing offline download...", preparingProgress)
+
+    val completedText = DownloadProgressFormatter.buildCompletedText(820L * 1024L * 1024L)
+    assertEquals("100% · 820.0 MB saved for offline playback", completedText)
+  }
+
+  @Test
+  fun notificationKindsAndDeepLinksRouteEveryRemoteAlertType() {
+    assertEquals(NotificationKind.ANNOUNCEMENT, EntityMappers.parseNotificationKind("ANNOUNCEMENT"))
+    assertEquals(NotificationKind.ANNOUNCEMENT, EntityMappers.parseNotificationKind("SYSTEM"))
+    assertEquals(NotificationKind.NEW_MOVIE, EntityMappers.parseNotificationKind("NEW_RELEASE"))
+    assertEquals(NotificationKind.NEW_MOVIE, EntityMappers.parseNotificationKind("CUSTOM", hasMovieTarget = true))
+    assertEquals(NotificationKind.ANNOUNCEMENT, EntityMappers.parseNotificationKind("CUSTOM", hasMovieTarget = false))
+
+    assertEquals(
+      "movieorbit://movie/m42",
+      NotificationDeepLinkRouter.resolveDeepLink("NEW_MOVIE", "m42", null),
+    )
+    assertEquals(
+      "movieorbit://downloads",
+      NotificationDeepLinkRouter.resolveDeepLink("DOWNLOAD_COMPLETE", null, null),
+    )
+    assertEquals(
+      "movieorbit://telegram",
+      NotificationDeepLinkRouter.resolveDeepLink("TELEGRAM_ACCOUNT", null, null),
+    )
+    assertEquals(
+      "movieorbit://favorites",
+      NotificationDeepLinkRouter.resolveDeepLink("FAVORITE_UPDATE", null, null),
+    )
+    assertEquals(
+      "movieorbit://notifications",
+      NotificationDeepLinkRouter.resolveDeepLink("ANNOUNCEMENT", null, null),
+    )
   }
 }

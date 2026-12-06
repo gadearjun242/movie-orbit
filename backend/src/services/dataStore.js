@@ -299,7 +299,7 @@ export function createMongoStore() {
     async getPreferences(userId) {
       assertMongoReady();
       const existing = await Models.UserPreference.findOne({ userId });
-      return existing ? toPlain(existing) : { userId, favoriteGenres: [], preferredLanguages: [], dismissedMovieIds: [], playbackQuality: 'Auto quality', wifiOnlyDownloads: true, notificationsEnabled: true, recommendationsConsent: true, analyticsConsent: false, appLanguage: 'English' };
+      return existing ? toPlain(existing) : { userId, favoriteGenres: [], preferredLanguages: [], dismissedMovieIds: [], playbackQuality: 'Auto quality', wifiOnlyDownloads: false, notificationsEnabled: true, recommendationsConsent: true, analyticsConsent: false, appLanguage: 'English' };
     },
     async upsertPreferencesLww(userId, patch) {
       assertMongoReady();
@@ -719,7 +719,7 @@ export function createMemoryStore() {
           preferredLanguages: [],
           dismissedMovieIds: [],
           playbackQuality: 'Auto quality',
-          wifiOnlyDownloads: true,
+          wifiOnlyDownloads: false,
           notificationsEnabled: true,
           recommendationsConsent: true,
           analyticsConsent: false,

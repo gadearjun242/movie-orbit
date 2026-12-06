@@ -47,6 +47,16 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_movieorbit_emblem" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/mo_orange_primary" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="movieorbit_updates" />
+
         <service
             android:name=".notifications.MovieOrbitMessagingService"
             android:exported="false">

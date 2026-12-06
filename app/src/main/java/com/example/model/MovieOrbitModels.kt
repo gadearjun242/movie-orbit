@@ -54,6 +54,7 @@ enum class NotificationKind {
   TELEGRAM_ACCOUNT,
   DOWNLOAD_COMPLETE,
   RECOMMENDATION,
+  ANNOUNCEMENT,
 }
 
 data class NotificationItem(
@@ -106,7 +107,7 @@ data class UserPreferences(
   val preferredLanguages: Set<String> = emptySet(),
   val appearanceMode: String = "Dark",
   val playbackQuality: String = "Auto quality",
-  val wifiOnlyDownloads: Boolean = true,
+  val wifiOnlyDownloads: Boolean = false,
   val notificationsEnabled: Boolean = true,
   val recommendationsConsent: Boolean = true,
   val analyticsConsent: Boolean = false,

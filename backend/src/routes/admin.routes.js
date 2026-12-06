@@ -5,7 +5,11 @@ import { requireAdminAuth } from '../middleware/auth.js';
 import { ApiError, validateBody } from '../middleware/errorHandler.js';
 import { hashPassword, isSafeHttpUrl, signAdminToken, verifyPassword } from '../security/tokens.js';
 import { buildDashboardAnalytics } from '../services/analyticsService.js';
-import { dispatchPushNotification } from '../services/fcmService.js';
+import {
+  dispatchPushNotification,
+  dispatchTopicPushNotification,
+  notifyAllUsersOfNewMovie
+} from '../services/fcmService.js';
 import { callTelegramBotApi, extractSourcePostMedia } from '../services/telegramBotService.js';
 import { fetchTmdbMovieById, searchTmdbMovies } from '../services/tmdbService.js';
 
@@ -84,8 +88,10 @@ const AdCampaignSchema = z.object({
 const AdminNotificationSchema = z.object({
   title: z.string().min(2).max(140),
   body: z.string().min(2).max(500),
-  kind: z.enum(['NEW_MOVIE', 'FAVORITE_UPDATE', 'TELEGRAM_ACCOUNT', 'DOWNLOAD_COMPLETE', 'RECOMMENDATION']),
+  kind: z.enum(['NEW_MOVIE', 'FAVORITE_UPDATE', 'TELEGRAM_ACCOUNT', 'DOWNLOAD_COMPLETE', 'RECOMMENDATION', 'ANNOUNCEMENT']),
   targetMovieId: z.string().max(64).optional(),
+  targetRoute: z.string().max(200).optional(),
+  imageUrl: z.string().max(512).optional(),
   userId: z.string().max(64).optional()
 });
 
@@ -265,6 +271,9 @@ export function createAdminRouter(env, store, authLimiter) {
           }
         }
       }
+      const existingMovie = moviePayload.publicId
+        ? await store.findMovieById(moviePayload.publicId)
+        : null;
       const saved = await store.upsertMovie({
         ...moviePayload,
         ratingSource: moviePayload.tmdbId ? 'TMDB' : 'ADMIN',
@@ -272,6 +281,11 @@ export function createAdminRouter(env, store, authLimiter) {
       });
       if (assetId) {
         await store.updateMovieAsset(assetId, { movieId: saved.publicId, matchStatus: 'LINKED' });
+      }
+      const becamePublished =
+        saved.status === 'PUBLISHED' && (!existingMovie || existingMovie.status !== 'PUBLISHED');
+      if (becamePublished && req.body?.notifyUsers !== false) {
+        await notifyAllUsersOfNewMovie({ env, store, movie: saved }).catch(() => {});
       }
       await store.createAuditLog({
         adminId: req.admin.publicId,
@@ -332,6 +346,9 @@ export function createAdminRouter(env, store, authLimiter) {
       });
       if (assetId) {
         await store.updateMovieAsset(assetId, { movieId: saved.publicId, matchStatus: 'LINKED' });
+      }
+      if (saved.status === 'PUBLISHED' && req.body?.notifyUsers !== false) {
+        await notifyAllUsersOfNewMovie({ env, store, movie: saved }).catch(() => {});
       }
       return res.status(200).json({ movie: saved });
     } catch (err) {
@@ -622,9 +639,23 @@ export function createAdminRouter(env, store, authLimiter) {
           title: req.validatedBody.title,
           body: req.validatedBody.body,
           kind: req.validatedBody.kind,
-          targetMovieId: req.validatedBody.targetMovieId || ''
+          targetMovieId: req.validatedBody.targetMovieId || '',
+          targetRoute: req.validatedBody.targetRoute || '',
+          imageUrl: req.validatedBody.imageUrl || ''
         });
         sent += 1;
+      }
+      if (!req.validatedBody.userId) {
+        await dispatchTopicPushNotification({
+          env,
+          topic: req.validatedBody.kind === 'NEW_MOVIE' ? 'movieorbit_new_movies' : 'movieorbit_all',
+          title: req.validatedBody.title,
+          body: req.validatedBody.body,
+          kind: req.validatedBody.kind,
+          targetMovieId: req.validatedBody.targetMovieId || '',
+          targetRoute: req.validatedBody.targetRoute || '',
+          imageUrl: req.validatedBody.imageUrl || ''
+        }).catch(() => {});
       }
       await store.createAuditLog({
         adminId: req.admin.publicId,

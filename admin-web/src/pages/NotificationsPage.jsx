@@ -115,6 +115,7 @@ export default function NotificationsPage() {
               <span>Notification Kind</span>
               <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
                 <option value="NEW_MOVIE">New Movie</option>
+                <option value="ANNOUNCEMENT">Announcement / Broadcast</option>
                 <option value="RECOMMENDATION">Recommendation</option>
                 <option value="FAVORITE_UPDATE">Favorite Update</option>
                 <option value="TELEGRAM_ACCOUNT">Account Notice</option>

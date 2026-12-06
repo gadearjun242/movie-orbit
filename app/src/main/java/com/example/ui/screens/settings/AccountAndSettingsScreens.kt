@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
@@ -145,19 +146,22 @@ fun NotificationsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         items(notifications, key = { it.id }) { item ->
-          val (icon, tint) = when (item.kind) {
-            NotificationKind.NEW_MOVIE -> Icons.Filled.Movie to MoOrangePrimary
-            NotificationKind.FAVORITE_UPDATE -> Icons.Filled.Favorite to MoOrangePrimary
-            NotificationKind.TELEGRAM_ACCOUNT -> Icons.Filled.CheckCircle to MoSuccess
-            NotificationKind.DOWNLOAD_COMPLETE -> Icons.Filled.Download to MoSuccess
-            NotificationKind.RECOMMENDATION -> Icons.Filled.Notifications to MoOrangePrimary
+          val (icon, tint, categoryLabel) = when (item.kind) {
+            NotificationKind.NEW_MOVIE -> Triple(Icons.Filled.Movie, MoOrangePrimary, "New Movie")
+            NotificationKind.FAVORITE_UPDATE -> Triple(Icons.Filled.Favorite, MoOrangePrimary, "Favorite")
+            NotificationKind.TELEGRAM_ACCOUNT -> Triple(Icons.Filled.CheckCircle, MoSuccess, "Account")
+            NotificationKind.DOWNLOAD_COMPLETE -> Triple(Icons.Filled.Download, MoSuccess, "Download")
+            NotificationKind.RECOMMENDATION -> Triple(Icons.Filled.Notifications, MoOrangePrimary, "For You")
+            NotificationKind.ANNOUNCEMENT -> Triple(Icons.Filled.Campaign, MoWarning, "Announcement")
           }
           Surface(
             onClick = { onNotificationClick(item) },
             shape = RoundedCornerShape(18.dp),
             color = MoSurfaceRaised,
-            border = BorderStroke(1.dp, MoBorderSubtle),
-            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, if (item.isUnread) MoOrangePrimary.copy(alpha = 0.35f) else MoBorderSubtle),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("notification_item_${item.id}"),
           ) {
             Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
               Box(
@@ -167,7 +171,7 @@ fun NotificationsScreen(
                   .background(tint.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
               ) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = categoryLabel, tint = tint, modifier = Modifier.size(22.dp))
               }
               Spacer(modifier = Modifier.width(14.dp))
               Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -176,12 +180,29 @@ fun NotificationsScreen(
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Text(item.title, style = MaterialTheme.typography.titleMedium, color = MoTextPrimary)
+                  Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MoTextPrimary,
+                    modifier = Modifier.weight(1f),
+                  )
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Box(
+                    modifier = Modifier
+                      .clip(CircleShape)
+                      .background(tint.copy(alpha = 0.14f))
+                      .padding(horizontal = 8.dp, vertical = 2.dp),
+                  ) {
+                    Text(categoryLabel, style = MaterialTheme.typography.labelSmall, color = tint)
+                  }
                   if (item.isUnread) {
+                    Spacer(modifier = Modifier.width(6.dp))
                     Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(MoOrangePrimary))
                   }
                 }
-                Text(item.body, style = MaterialTheme.typography.bodyMedium, color = MoTextSecondary)
+                if (item.body.isNotBlank()) {
+                  Text(item.body, style = MaterialTheme.typography.bodyMedium, color = MoTextSecondary)
+                }
                 Text(item.timestampLabel, style = MaterialTheme.typography.bodySmall, color = MoTextMuted)
               }
             }

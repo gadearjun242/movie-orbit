@@ -14,9 +14,8 @@ import com.example.data.local.MovieOrbitDatabase
 import com.example.data.local.SyncOutboxEntity
 import com.example.data.local.WatchProgressEntity
 import com.example.downloads.MovieDownloadWorker
-import com.google.firebase.messaging.FirebaseMessaging
+import com.example.notifications.FcmTopicManager
 import java.io.File
-import kotlinx.coroutines.tasks.await
 import com.example.model.BackendConnectionConfig
 import com.example.model.DownloadRecord
 import com.example.model.Movie
@@ -47,6 +46,7 @@ import com.example.telegram.TdlibAuthStage
 import com.example.telegram.TdlibClientHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -371,12 +371,13 @@ class MovieOrbitRepository(
           val remotePrefs = prefsRes.body()?.preferences
           if (prefsRes.isSuccessful && remotePrefs != null) {
             val currentPrefs = sessionStore.userPreferences.first()
+            val hasExplicitRemotePrefs = !remotePrefs.clientUpdatedAt.isNullOrBlank()
             sessionStore.savePreferences(
               currentPrefs.copy(
                 favoriteGenres = remotePrefs.favoriteGenres.toSet(),
                 preferredLanguages = remotePrefs.preferredLanguages.toSet(),
                 playbackQuality = remotePrefs.playbackQuality,
-                wifiOnlyDownloads = remotePrefs.wifiOnlyDownloads,
+                wifiOnlyDownloads = if (hasExplicitRemotePrefs) remotePrefs.wifiOnlyDownloads else currentPrefs.wifiOnlyDownloads,
                 notificationsEnabled = remotePrefs.notificationsEnabled,
                 recommendationsConsent = remotePrefs.recommendationsConsent,
                 analyticsConsent = remotePrefs.analyticsConsent,
@@ -390,12 +391,7 @@ class MovieOrbitRepository(
           val items = notifRes.body()?.notifications.orEmpty().map { it.toEntity() }
           db.notificationDao().upsertAll(items)
         }
-        runCatching {
-          val fcmToken = FirebaseMessaging.getInstance().token.await()
-          if (!fcmToken.isNullOrBlank()) {
-            registerFcmToken(fcmToken)
-          }
-        }
+        syncFcmRegistrationAndTopics()
       }
       SyncOutboxWorker.enqueue(appContext)
       true
@@ -536,6 +532,9 @@ class MovieOrbitRepository(
       botUsername = channel?.botUsername ?: "",
     )
     sessionStore.markSetupCompleted(chStatus == PersonalChannelState.CONNECTED)
+    repoScope.launch {
+      syncFcmRegistrationAndTopics()
+    }
   }
 
   suspend fun requestPersonalChannelChallenge(): ChannelChallengeResponseDto? = withContext(Dispatchers.IO) {
@@ -695,8 +694,41 @@ class MovieOrbitRepository(
 
   fun enqueuePreferencesSync(prefs: UserPreferences) {
     repoScope.launch {
+      val previous = sessionStore.userPreferences.first()
       sessionStore.savePreferences(prefs)
       enqueueOutbox(SyncOutboxWorker.OP_PREFS_UPDATE, "prefs")
+      syncFcmRegistrationAndTopics()
+      if (previous.wifiOnlyDownloads != prefs.wifiOnlyDownloads) {
+        reapplyDownloadNetworkConstraint(wifiOnly = prefs.wifiOnlyDownloads)
+      }
+    }
+  }
+
+  private suspend fun reapplyDownloadNetworkConstraint(wifiOnly: Boolean) {
+    val records = db.downloadRecordDao().observeAll().first()
+    records.forEach { rec ->
+      val shouldResumeForMobileData = !wifiOnly &&
+        rec.status == "PAUSED" &&
+        rec.errorMessage.contains("Wi-Fi", ignoreCase = true)
+      val isQueuedOrActive = rec.status == "QUEUED" || rec.status == "DOWNLOADING"
+      if (shouldResumeForMobileData || isQueuedOrActive) {
+        if (shouldResumeForMobileData) {
+          db.downloadRecordDao().upsert(
+            rec.copy(
+              status = "QUEUED",
+              errorMessage = "",
+              updatedAtMs = System.currentTimeMillis(),
+            )
+          )
+        }
+        MovieDownloadWorker.enqueue(
+          context = appContext,
+          movieId = rec.movieId,
+          title = rec.title,
+          wifiOnly = wifiOnly,
+          posterUrl = rec.posterUrl,
+        )
+      }
     }
   }
 
@@ -721,6 +753,14 @@ class MovieOrbitRepository(
         put("slotIndex", slotIndex)
       }.toString()
       enqueueOutbox(SyncOutboxWorker.OP_AD_EVENT, movieId, payload)
+    }
+  }
+
+  suspend fun syncFcmRegistrationAndTopics() = withContext(Dispatchers.IO) {
+    val notifEnabled = sessionStore.userPreferences.first().notificationsEnabled
+    val fcmToken = FcmTopicManager.syncTopicsAndFetchToken(appContext, notifEnabled)
+    if (!fcmToken.isNullOrBlank()) {
+      registerFcmToken(fcmToken)
     }
   }
 
@@ -841,7 +881,7 @@ class MovieOrbitRepository(
     movieId: String,
     title: String,
     posterUrl: String? = null,
-  ) = withContext(Dispatchers.IO) {
+  ) = withContext(Dispatchers.IO + NonCancellable) {
     val existing = db.downloadRecordDao().findByMovieId(movieId)
     if (existing != null && existing.status == "COMPLETED" && File(existing.localFilePath).exists()) {
       return@withContext
@@ -871,7 +911,7 @@ class MovieOrbitRepository(
     MovieDownloadWorker.enqueue(appContext, movieId, title, wifiOnly, resolvedPoster)
   }
 
-  suspend fun pauseDownload(movieId: String) = withContext(Dispatchers.IO) {
+  suspend fun pauseDownload(movieId: String) = withContext(Dispatchers.IO + NonCancellable) {
     MovieDownloadWorker.cancel(appContext, movieId)
     val existing = db.downloadRecordDao().findByMovieId(movieId) ?: return@withContext
     if (existing.status == "COMPLETED") return@withContext
@@ -889,7 +929,7 @@ class MovieOrbitRepository(
     )
   }
 
-  suspend fun cancelDownload(movieId: String) = withContext(Dispatchers.IO) {
+  suspend fun cancelDownload(movieId: String) = withContext(Dispatchers.IO + NonCancellable) {
     MovieDownloadWorker.cancel(appContext, movieId)
     val offlineFile = File(File(appContext.filesDir, "offline_movies"), "$movieId.mp4")
     val partFile = File(File(appContext.filesDir, "offline_movies"), "$movieId.mp4.part")

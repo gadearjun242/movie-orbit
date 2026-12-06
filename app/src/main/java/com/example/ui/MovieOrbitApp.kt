@@ -1,6 +1,11 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +21,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -98,7 +105,32 @@ fun MovieOrbitApp(
   val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
   val isSearchingRemote by viewModel.isSearchingRemote.collectAsStateWithLifecycle()
   val isOffline by viewModel.isOffline.collectAsStateWithLifecycle()
+  val notificationPermissionRequested by viewModel.notificationPermissionRequested.collectAsStateWithLifecycle()
+  val context = LocalContext.current
   val uriHandler = LocalUriHandler.current
+
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    viewModel.onNotificationPermissionResult(granted)
+  }
+
+  LaunchedEffect(currentRoute, notificationPermissionRequested) {
+    if (currentRoute == MovieOrbitRoutes.HOME &&
+      notificationPermissionRequested == false &&
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    ) {
+      val granted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (granted) {
+        viewModel.onNotificationPermissionResult(true)
+      } else {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    }
+  }
 
   DisposableEffect(lifecycleOwner, viewModel) {
     val observer = LifecycleEventObserver { _, event ->
@@ -149,7 +181,7 @@ fun MovieOrbitApp(
           }
         }
       }
-      "movie", "notifications", "telegram", "history", "downloads", "home" -> {
+      "movie", "notifications", "telegram", "history", "downloads", "favorites", "home" -> {
         if (!viewModel.canAccessProtectedAppContent()) {
           val gateRoute = if (!userProfile.isSignedIn) {
             MovieOrbitRoutes.TELEGRAM_SIGN_IN
@@ -171,6 +203,7 @@ fun MovieOrbitApp(
             "telegram" -> navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT)
             "history" -> navController.navigate(MovieOrbitRoutes.WATCH_HISTORY)
             "downloads" -> navController.navigate(MovieOrbitRoutes.DOWNLOADS)
+            "favorites" -> navController.navigate(MovieOrbitRoutes.FAVORITES)
             "home" -> navController.navigate(MovieOrbitRoutes.HOME)
           }
         }
@@ -614,8 +647,16 @@ fun MovieOrbitApp(
             onNotificationClick = { item ->
               viewModel.markNotificationRead(item.id)
               val movieId = item.targetMovieId
-              if (!movieId.isNullOrBlank()) {
-                navController.navigate(MovieOrbitRoutes.movieDetails(movieId))
+              val route = item.targetRoute.orEmpty()
+              when {
+                !movieId.isNullOrBlank() -> navController.navigate(MovieOrbitRoutes.movieDetails(movieId))
+                route == "movieorbit://downloads" || item.kind == com.example.model.NotificationKind.DOWNLOAD_COMPLETE ->
+                  navController.navigate(MovieOrbitRoutes.DOWNLOADS)
+                route == "movieorbit://telegram" || item.kind == com.example.model.NotificationKind.TELEGRAM_ACCOUNT ->
+                  navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT)
+                route == "movieorbit://favorites" || item.kind == com.example.model.NotificationKind.FAVORITE_UPDATE ->
+                  navigateTopTab(BottomNavTab.FAVORITES)
+                route == "movieorbit://home" -> navigateTopTab(BottomNavTab.HOME)
               }
             },
           )

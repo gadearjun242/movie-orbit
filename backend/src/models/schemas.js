@@ -199,7 +199,7 @@ const UserPreferenceSchema = new Schema(
     preferredLanguages: { type: [String], default: [] },
     dismissedMovieIds: { type: [String], default: [] },
     playbackQuality: { type: String, default: 'Auto quality' },
-    wifiOnlyDownloads: { type: Boolean, default: true },
+    wifiOnlyDownloads: { type: Boolean, default: false },
     notificationsEnabled: { type: Boolean, default: true },
     recommendationsConsent: { type: Boolean, default: true },
     analyticsConsent: { type: Boolean, default: false },
@@ -217,7 +217,7 @@ const NotificationSchema = new Schema(
     body: { type: String, required: true },
     kind: {
       type: String,
-      enum: ['NEW_MOVIE', 'FAVORITE_UPDATE', 'TELEGRAM_ACCOUNT', 'DOWNLOAD_COMPLETE', 'RECOMMENDATION'],
+      enum: ['NEW_MOVIE', 'FAVORITE_UPDATE', 'TELEGRAM_ACCOUNT', 'DOWNLOAD_COMPLETE', 'RECOMMENDATION', 'ANNOUNCEMENT'],
       default: 'NEW_MOVIE'
     },
     targetMovieId: { type: String, default: '' },

@@ -27,6 +27,7 @@ class MovieOrbitSessionStore(private val context: Context) {
     private val KEY_RECENT_SEARCHES = stringSetPreferencesKey("recent_searches")
     private val KEY_WIFI_ONLY = booleanPreferencesKey("pref_wifi_only")
     private val KEY_NOTIFICATIONS_ENABLED = booleanPreferencesKey("pref_notifications_enabled")
+    private val KEY_NOTIF_PERMISSION_REQUESTED = booleanPreferencesKey("notif_permission_requested")
     private val KEY_ANALYTICS_CONSENT = booleanPreferencesKey("pref_analytics_consent")
     private val KEY_REC_CONSENT = booleanPreferencesKey("pref_rec_consent")
     private val KEY_PLAYBACK_QUALITY = stringPreferencesKey("pref_playback_quality")
@@ -64,7 +65,7 @@ class MovieOrbitSessionStore(private val context: Context) {
         preferredLanguages = prefs[KEY_PREF_LANGUAGES] ?: emptySet(),
         appearanceMode = "Dark",
         playbackQuality = prefs[KEY_PLAYBACK_QUALITY] ?: "Auto quality",
-        wifiOnlyDownloads = prefs[KEY_WIFI_ONLY] ?: true,
+        wifiOnlyDownloads = prefs[KEY_WIFI_ONLY] ?: false,
         notificationsEnabled = prefs[KEY_NOTIFICATIONS_ENABLED] ?: true,
         recommendationsConsent = prefs[KEY_REC_CONSENT] ?: true,
         analyticsConsent = prefs[KEY_ANALYTICS_CONSENT] ?: false,
@@ -72,12 +73,19 @@ class MovieOrbitSessionStore(private val context: Context) {
       )
     }
 
+  val notificationPermissionRequested: Flow<Boolean> =
+    context.appPreferencesDataStore.data.map { it[KEY_NOTIF_PERMISSION_REQUESTED] ?: false }
+
   suspend fun markOnboardingCompleted(completed: Boolean = true) {
     context.appPreferencesDataStore.edit { it[KEY_ONBOARDING_COMPLETED] = completed }
   }
 
   suspend fun markSetupCompleted(completed: Boolean = true) {
     context.appPreferencesDataStore.edit { it[KEY_SETUP_COMPLETED] = completed }
+  }
+
+  suspend fun markNotificationPermissionRequested(requested: Boolean = true) {
+    context.appPreferencesDataStore.edit { it[KEY_NOTIF_PERMISSION_REQUESTED] = requested }
   }
 
   suspend fun updateApiBaseUrl(url: String) {
