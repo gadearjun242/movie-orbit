@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { logInfo, logWarn } from '../middleware/requestLogger.js';
+import { computeScoredRecommendations, pickContinueWatchingPrompt } from './recommendationService.js';
 
 let cachedAccessToken = '';
 let cachedTokenExpiryMs = 0;
@@ -172,6 +173,7 @@ export async function dispatchPushNotification({
     kind,
     targetMovieId,
     targetRoute: resolvedRoute,
+    imageUrl: imageUrl || '',
     isRead: false
   });
 
@@ -273,21 +275,96 @@ export async function dispatchTopicPushNotification({
 }
 
 /**
- * Automatically alerts all registered users when a new movie is published on MovieOrbit.
+ * Interpolates dynamic notification template tokens for a target user & optional movie.
+ */
+export function renderDynamicNotificationText(template = '', { user = null, movie = null, genre = '' } = {}) {
+  const fullName = (user?.displayName || 'MovieOrbit Viewer').trim();
+  const firstName = fullName.split(/\s+/)[0] || 'Viewer';
+  const movieTitle = movie?.title || 'this film';
+  const movieYear = movie?.releaseYear ? String(movie.releaseYear) : '';
+  const genreLabel = genre || (movie?.genres && movie.genres[0]) || 'Cinema';
+
+  return String(template || '')
+    .replace(/\{\{\s*displayName\s*\}\}/gi, fullName)
+    .replace(/\{\{\s*firstName\s*\}\}/gi, firstName)
+    .replace(/\{\{\s*movieTitle\s*\}\}/gi, movieTitle)
+    .replace(/\{\{\s*movieYear\s*\}\}/gi, movieYear)
+    .replace(/\{\{\s*genre\s*\}\}/gi, genreLabel)
+    .trim();
+}
+
+/**
+ * Automatically alerts registered users when a new movie is published on MovieOrbit,
+ * personalizing the alert copy whenever the movie matches their interests or watch history.
  */
 export async function notifyAllUsersOfNewMovie({ env, store, movie }) {
-  if (!movie || !movie.publicId) return { notifiedUsers: 0 };
-  const title = `New on MovieOrbit: ${movie.title}`;
-  const body = movie.synopsis
+  if (!movie || !movie.publicId) return { notifiedUsers: 0, personalizedMatches: 0, fcmSentCount: 0 };
+  const defaultTitle = `New on MovieOrbit: ${movie.title}`;
+  const defaultBody = movie.synopsis
     ? movie.synopsis.slice(0, 140)
     : `${movie.title} (${movie.releaseYear || 2025}) is now available to stream or download.`;
   const imageUrl = movie.posterUrl || movie.backdropUrl || '';
+  const movieGenres = new Set((movie.genres || []).map((g) => String(g)));
 
-  const users = await store.listUsers();
+  const [users, allPrefs, allMovies, allFavorites, allProgress] = await Promise.all([
+    store.listUsers(),
+    store.listAllUserPreferences ? store.listAllUserPreferences() : Promise.resolve([]),
+    store.listMovies({ status: 'PUBLISHED' }),
+    store.listAllFavorites ? store.listAllFavorites() : Promise.resolve([]),
+    store.listAllWatchProgress ? store.listAllWatchProgress() : Promise.resolve([])
+  ]);
+
+  const prefByUser = new Map(allPrefs.map((p) => [p.userId, p]));
+  const movieById = new Map(allMovies.map((m) => [m.publicId, m]));
+  const historyGenresByUser = new Map();
+
+  for (const fav of allFavorites) {
+    const favMovie = movieById.get(fav.movieId);
+    if (!favMovie) continue;
+    const set = historyGenresByUser.get(fav.userId) || new Set();
+    (favMovie.genres || []).forEach((g) => set.add(g));
+    historyGenresByUser.set(fav.userId, set);
+  }
+  for (const prog of allProgress) {
+    const watchedMovie = movieById.get(prog.movieId);
+    if (!watchedMovie) continue;
+    const set = historyGenresByUser.get(prog.userId) || new Set();
+    (watchedMovie.genres || []).forEach((g) => set.add(g));
+    historyGenresByUser.set(prog.userId, set);
+  }
+
   let notifiedUsers = 0;
+  let personalizedMatches = 0;
+  let fcmSentCount = 0;
+
   for (const user of users) {
+    if (user.accountStatus === 'SUSPENDED' || user.accountStatus === 'DELETED') continue;
+    const prefs = prefByUser.get(user.publicId) || {};
+    const usePersonalization = prefs.recommendationsConsent !== false;
+    const matchedPrefGenres = usePersonalization
+      ? (prefs.favoriteGenres || []).filter((g) => movieGenres.has(g))
+      : [];
+    const userHistorySet = historyGenresByUser.get(user.publicId) || new Set();
+    const matchedHistoryGenres = usePersonalization
+      ? Array.from(movieGenres).filter((g) => userHistorySet.has(g))
+      : [];
+    const languageMatched = usePersonalization && (prefs.preferredLanguages || []).includes(movie.language);
+
+    let title = defaultTitle;
+    let body = defaultBody;
+    const primaryMatchedGenre = matchedPrefGenres[0] || matchedHistoryGenres[0] || '';
+    if (primaryMatchedGenre) {
+      title = `New ${primaryMatchedGenre} Pick: ${movie.title}`;
+      body = `Matches your ${primaryMatchedGenre} taste — ${defaultBody}`;
+      personalizedMatches += 1;
+    } else if (languageMatched && movie.language) {
+      title = `New ${movie.language} Release: ${movie.title}`;
+      body = `Selected for your ${movie.language} preference — ${defaultBody}`;
+      personalizedMatches += 1;
+    }
+
     try {
-      await dispatchPushNotification({
+      const result = await dispatchPushNotification({
         store,
         env,
         userId: user.publicId,
@@ -299,6 +376,7 @@ export async function notifyAllUsersOfNewMovie({ env, store, movie }) {
         imageUrl
       });
       notifiedUsers += 1;
+      if (result.fcmDispatched) fcmSentCount += 1;
     } catch {
       // Non-blocking per-user dispatch
     }
@@ -308,13 +386,165 @@ export async function notifyAllUsersOfNewMovie({ env, store, movie }) {
     env,
     topic: 'movieorbit_new_movies',
     notificationId: `movie_pub_${movie.publicId}`,
-    title,
-    body,
+    title: defaultTitle,
+    body: defaultBody,
     kind: 'NEW_MOVIE',
     targetMovieId: movie.publicId,
     targetRoute: `movieorbit://movie/${movie.publicId}`,
     imageUrl
   });
 
-  return { notifiedUsers };
+  return { notifiedUsers, personalizedMatches, fcmSentCount };
 }
+
+/**
+ * Generates and optionally dispatches personalized RECOMMENDATION push notifications
+ * based on each user's favorite genres, preferred languages, favorites, and watch history.
+ */
+export async function dispatchPersonalizedRecommendationNotifications({
+  env,
+  store,
+  dryRun = false,
+  cooldownDays = 7,
+  includeContinueWatching = true,
+  maxUsers = 200
+}) {
+  const [users, movies, allPrefs, allFavorites, allProgress, recentNotifs] = await Promise.all([
+    store.listUsers(),
+    store.listMovies({ status: 'PUBLISHED' }),
+    store.listAllUserPreferences ? store.listAllUserPreferences() : Promise.resolve([]),
+    store.listAllFavorites ? store.listAllFavorites() : Promise.resolve([]),
+    store.listAllWatchProgress ? store.listAllWatchProgress() : Promise.resolve([]),
+    store.listNotificationHistory ? store.listNotificationHistory({ limit: 500 }) : Promise.resolve([])
+  ]);
+
+  if (movies.length === 0) {
+    return { eligibleUsers: 0, matchedUsers: 0, sent: 0, fcmDispatched: 0, previews: [] };
+  }
+
+  const prefByUser = new Map(allPrefs.map((p) => [p.userId, p]));
+  const favsByUser = new Map();
+  for (const fav of allFavorites) {
+    const arr = favsByUser.get(fav.userId) || [];
+    arr.push(fav);
+    favsByUser.set(fav.userId, arr);
+  }
+  const progByUser = new Map();
+  for (const prog of allProgress) {
+    const arr = progByUser.get(prog.userId) || [];
+    arr.push(prog);
+    progByUser.set(prog.userId, arr);
+  }
+
+  const cooldownMs = Math.max(0, Number(cooldownDays) || 0) * 24 * 60 * 60 * 1000;
+  const cutoffTs = Date.now() - cooldownMs;
+  const recentlyNotifiedMovieIdsByUser = new Map();
+  for (const n of recentNotifs) {
+    if (!n.userId || !n.targetMovieId) continue;
+    const createdTs = new Date(n.createdAt || 0).getTime();
+    if (cooldownMs > 0 && createdTs >= cutoffTs) {
+      const set = recentlyNotifiedMovieIdsByUser.get(n.userId) || new Set();
+      set.add(n.targetMovieId);
+      recentlyNotifiedMovieIdsByUser.set(n.userId, set);
+    }
+  }
+
+  let eligibleUsers = 0;
+  let matchedUsers = 0;
+  let sent = 0;
+  let fcmDispatched = 0;
+  const previews = [];
+
+  const targetSlice = users.filter((u) => u.accountStatus === 'ACTIVE').slice(0, Math.max(1, maxUsers));
+
+  for (const user of targetSlice) {
+    const prefs = prefByUser.get(user.publicId) || {
+      notificationsEnabled: true,
+      recommendationsConsent: true,
+      favoriteGenres: [],
+      preferredLanguages: [],
+      dismissedMovieIds: []
+    };
+    if (prefs.notificationsEnabled === false || prefs.recommendationsConsent === false) continue;
+    eligibleUsers += 1;
+
+    const userFavs = favsByUser.get(user.publicId) || [];
+    const userProg = progByUser.get(user.publicId) || [];
+    const recentMovieIds = recentlyNotifiedMovieIdsByUser.get(user.publicId) || new Set();
+
+    const ranked = computeScoredRecommendations({
+      movies,
+      preferences: prefs,
+      favorites: userFavs,
+      watchProgress: userProg,
+      limit: 10
+    });
+
+    const freshPick = ranked.find((item) => !item.alreadyWatched && !recentMovieIds.has(item.movie.publicId));
+    const continueNudge = !freshPick && includeContinueWatching
+      ? pickContinueWatchingPrompt({ movies, watchProgress: userProg })
+      : null;
+
+    let chosenMovie = null;
+    let title = '';
+    let body = '';
+    let reason = '';
+    let targetRoute = '';
+
+    if (freshPick) {
+      chosenMovie = freshPick.movie;
+      reason = freshPick.reason;
+      const firstName = (user.displayName || 'Viewer').trim().split(/\s+/)[0] || 'Viewer';
+      title = `Picked for ${firstName}: ${chosenMovie.title}`;
+      body = `${freshPick.reason}. Stream or download anytime in MovieOrbit.`;
+      targetRoute = `movieorbit://movie/${chosenMovie.publicId}`;
+    } else if (continueNudge && !recentMovieIds.has(continueNudge.movie.publicId)) {
+      chosenMovie = continueNudge.movie;
+      reason = `Resume from ${continueNudge.progressPercent}% watched`;
+      title = `Continue watching ${chosenMovie.title}`;
+      body = `You're ${continueNudge.progressPercent}% through ${chosenMovie.title}. Jump right back in!`;
+      targetRoute = `movieorbit://movie/${chosenMovie.publicId}`;
+    } else {
+      continue;
+    }
+
+    matchedUsers += 1;
+    if (previews.length < 15) {
+      previews.push({
+        userId: user.publicId,
+        displayName: user.displayName,
+        movieId: chosenMovie.publicId,
+        movieTitle: chosenMovie.title,
+        title,
+        body,
+        reason
+      });
+    }
+
+    if (!dryRun) {
+      const dispatchRes = await dispatchPushNotification({
+        store,
+        env,
+        userId: user.publicId,
+        title,
+        body,
+        kind: 'RECOMMENDATION',
+        targetMovieId: chosenMovie.publicId,
+        targetRoute,
+        imageUrl: chosenMovie.posterUrl || chosenMovie.backdropUrl || ''
+      });
+      sent += 1;
+      if (dispatchRes.fcmDispatched) fcmDispatched += 1;
+    }
+  }
+
+  return {
+    dryRun: Boolean(dryRun),
+    eligibleUsers,
+    matchedUsers,
+    sent,
+    fcmDispatched,
+    previews
+  };
+}
+

@@ -15,6 +15,7 @@ export function buildDashboardAnalytics({
   movies = [],
   analyticsEvents = [],
   adEvents = [],
+  userPreferences = [],
   fromDate = null,
   toDate = null
 }) {
@@ -51,6 +52,7 @@ export function buildDashboardAnalytics({
     return perMovieMap.get(movieId);
   };
 
+  let totalCompletions = 0;
   for (const ev of filteredEvents) {
     if (!ev.movieId) continue;
     const stat = ensureMovieStat(ev.movieId);
@@ -73,6 +75,7 @@ export function buildDashboardAnalytics({
     }
     if (ev.eventType === 'WATCH_COMPLETE') {
       stat.completions += 1;
+      totalCompletions += 1;
     }
     if (ev.eventType === 'DOWNLOAD_COMPLETE') {
       stat.downloads += 1;
@@ -110,6 +113,21 @@ export function buildDashboardAnalytics({
     .sort((a, b) => b.count - a.count)
     .slice(0, 8);
 
+  const interestCounts = new Map();
+  for (const pref of userPreferences) {
+    for (const genre of pref?.favoriteGenres || []) {
+      interestCounts.set(genre, (interestCounts.get(genre) || 0) + 1);
+    }
+  }
+  const topUserInterests = Array.from(interestCounts.entries())
+    .map(([genre, count]) => ({ genre, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 8);
+
+  const totalViews = perMovie.reduce((acc, m) => acc + m.views, 0);
+  const overallCompletionRatePercent =
+    totalViews > 0 ? Number(Math.min(100, (totalCompletions / totalViews) * 100).toFixed(1)) : 0;
+
   return {
     users: {
       totalRegistered: users.length,
@@ -117,11 +135,13 @@ export function buildDashboardAnalytics({
       newLast7Days: newRegistrations
     },
     engagement: {
-      totalViews: perMovie.reduce((acc, m) => acc + m.views, 0),
+      totalViews,
       totalWatchMinutes: perMovie.reduce((acc, m) => acc + m.totalWatchMinutes, 0),
-      totalDownloads: perMovie.reduce((acc, m) => acc + m.downloads, 0)
+      totalDownloads: perMovie.reduce((acc, m) => acc + m.downloads, 0),
+      completionRatePercent: overallCompletionRatePercent
     },
     popularGenres,
+    topUserInterests,
     popularMovies: perMovie.slice(0, 10),
     ads: {
       impressions,

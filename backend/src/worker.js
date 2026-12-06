@@ -2,6 +2,7 @@ import { loadEnv } from './config/env.js';
 import { connectMongo, disconnectMongo } from './db/mongo.js';
 import { logError, logInfo } from './middleware/requestLogger.js';
 import { createMongoStore } from './services/dataStore.js';
+import { dispatchPersonalizedRecommendationNotifications } from './services/fcmService.js';
 import { callTelegramBotApi } from './services/telegramBotService.js';
 import { fetchTmdbMovieById } from './services/tmdbService.js';
 
@@ -83,11 +84,24 @@ async function startWorker() {
     telegramMtprotoConfigured: Boolean(env.telegramApiId && env.telegramApiHash)
   });
 
+  let lastRecDispatchAt = 0;
+  const REC_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
   const tick = async () => {
     if (!connected) return;
     try {
       await processQueuedDeliveries(env, store);
       await refreshStaleTmdbMetadata(env, store);
+      if (Date.now() - lastRecDispatchAt >= REC_INTERVAL_MS) {
+        lastRecDispatchAt = Date.now();
+        await dispatchPersonalizedRecommendationNotifications({
+          env,
+          store,
+          dryRun: false,
+          cooldownDays: 7,
+          includeContinueWatching: true
+        });
+      }
     } catch (err) {
       logError('worker_tick_error', { errorMessage: err.message });
     }

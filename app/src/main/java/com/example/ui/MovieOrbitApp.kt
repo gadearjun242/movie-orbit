@@ -181,7 +181,7 @@ fun MovieOrbitApp(
           }
         }
       }
-      "movie", "notifications", "telegram", "history", "downloads", "favorites", "home" -> {
+      "movie", "movies", "notifications", "telegram", "history", "downloads", "favorites", "home" -> {
         if (!viewModel.canAccessProtectedAppContent()) {
           val gateRoute = if (!userProfile.isSignedIn) {
             MovieOrbitRoutes.TELEGRAM_SIGN_IN
@@ -198,6 +198,11 @@ fun MovieOrbitApp(
               if (id != null) {
                 navController.navigate(MovieOrbitRoutes.movieDetails(id))
               }
+            }
+            "movies" -> navController.navigate(MovieOrbitRoutes.MOVIES) {
+              popUpTo(MovieOrbitRoutes.HOME) { saveState = true }
+              launchSingleTop = true
+              restoreState = true
             }
             "notifications" -> navController.navigate(MovieOrbitRoutes.NOTIFICATIONS)
             "telegram" -> navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT)
@@ -658,6 +663,8 @@ fun MovieOrbitApp(
               val route = item.targetRoute.orEmpty()
               when {
                 !movieId.isNullOrBlank() -> navController.navigate(MovieOrbitRoutes.movieDetails(movieId))
+                route == "movieorbit://movies" -> navigateTopTab(BottomNavTab.MOVIES)
+                route == "movieorbit://history" -> navController.navigate(MovieOrbitRoutes.WATCH_HISTORY)
                 route == "movieorbit://downloads" || item.kind == com.example.model.NotificationKind.DOWNLOAD_COMPLETE ->
                   navController.navigate(MovieOrbitRoutes.DOWNLOADS)
                 route == "movieorbit://telegram" || item.kind == com.example.model.NotificationKind.TELEGRAM_ACCOUNT ->

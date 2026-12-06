@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.annotation.OptIn
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -93,6 +94,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.ads.AdBreakDecision
@@ -152,6 +154,7 @@ private fun Context.findActivity(): Activity? {
  * - 3-second inactivity auto-hide controls with tap-to-toggle & interaction timer reset.
  * - 5+ minute disk SimpleCache playback & automatic TDLib/cache cleanup on exit.
  */
+@OptIn(UnstableApi::class)
 @Composable
 fun MoviePlayerScreen(
   movie: Movie?,

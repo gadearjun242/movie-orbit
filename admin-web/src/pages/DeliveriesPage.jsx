@@ -42,6 +42,9 @@ export default function DeliveriesPage() {
     return deliveries.filter((d) => stateFilter === 'ALL' || d.state === stateFilter);
   }, [deliveries, stateFilter]);
 
+  const queuedCount = deliveries.filter((d) => d.state === 'QUEUED').length;
+  const deliveringCount = deliveries.filter((d) => d.state === 'DELIVERING').length;
+  const deliveredCount = deliveries.filter((d) => d.state === 'DELIVERED').length;
   const failedCount = deliveries.filter((d) => d.state === 'FAILED').length;
 
   async function handleQueueSelected() {
@@ -86,6 +89,25 @@ export default function DeliveriesPage() {
 
   return (
     <div className="panel-stack">
+      <section className="kpi-grid" aria-label="Delivery Queue Summary">
+        <button type="button" className="card kpi-card" onClick={() => setStateFilter('ALL')}>
+          <div className="kpi-label">Total Jobs</div>
+          <div className="kpi-value">{deliveries.length}</div>
+        </button>
+        <button type="button" className="card kpi-card" onClick={() => setStateFilter('QUEUED')}>
+          <div className="kpi-label">Queued</div>
+          <div className="kpi-value">{queuedCount + deliveringCount}</div>
+        </button>
+        <button type="button" className="card kpi-card" onClick={() => setStateFilter('DELIVERED')}>
+          <div className="kpi-label">Delivered</div>
+          <div className="kpi-value">{deliveredCount}</div>
+        </button>
+        <button type="button" className="card kpi-card" onClick={() => setStateFilter('FAILED')}>
+          <div className="kpi-label">Failed</div>
+          <div className="kpi-value">{failedCount}</div>
+        </button>
+      </section>
+
       <div className="card filter-bar">
         <div className="action-row" style={{ flex: 1 }}>
           <select

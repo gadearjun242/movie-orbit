@@ -222,6 +222,7 @@ const NotificationSchema = new Schema(
     },
     targetMovieId: { type: String, default: '' },
     targetRoute: { type: String, default: '' },
+    imageUrl: { type: String, default: '' },
     isRead: { type: Boolean, default: false }
   },
   { timestamps: true, collection: 'notifications' }

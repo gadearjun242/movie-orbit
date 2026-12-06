@@ -52,6 +52,7 @@ data class SelectableTrackInfo(
  *   paused/repeated playback and backward seeks read instantaneously from local disk cache.
  * - Uses OkHttp with connection pooling & automatic JWT refresh for HTTP fallback streams.
  */
+@OptIn(UnstableApi::class)
 object Media3PlaybackManager {
 
   private const val VIDEO_DISK_CACHE_BYTES = 512L * 1024L * 1024L // 512 MB (~5+ min 1080p scrubbing cache)

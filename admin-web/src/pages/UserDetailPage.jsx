@@ -172,7 +172,7 @@ export default function UserDetailPage() {
         </section>
 
         <section className="card">
-          <h3>User Preferences</h3>
+          <h3>User Preferences &amp; Push Reachability</h3>
           <ul className="checklist" style={{ marginTop: 12 }}>
             <li>
               <span>App Language</span>
@@ -185,6 +185,18 @@ export default function UserDetailPage() {
             <li>
               <span>Favorite Genres</span>
               <span>{(preferences?.favoriteGenres || []).join(', ') || 'None selected'}</span>
+            </li>
+            <li>
+              <span>Push Notifications</span>
+              <span className={`pill ${preferences?.notificationsEnabled !== false ? 'success' : 'warning'}`}>
+                {preferences?.notificationsEnabled !== false ? `Enabled (${stats?.fcmTokensCount ?? 0} token)` : 'Opted Out'}
+              </span>
+            </li>
+            <li>
+              <span>Personalized Recommendations</span>
+              <span className={`pill ${preferences?.recommendationsConsent !== false ? 'success' : 'warning'}`}>
+                {preferences?.recommendationsConsent !== false ? 'Enabled' : 'Opted Out'}
+              </span>
             </li>
           </ul>
         </section>

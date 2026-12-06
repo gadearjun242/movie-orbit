@@ -132,7 +132,14 @@ export default function UsersPage() {
                   </div>
 
                   <div className="action-row">
-                    <span className={`pill ${u.channelStatus === 'READY' || u.channelStatus === 'ACTIVE' ? 'success' : 'info'}`}>
+                    <span className={`pill ${u.fcmTokensCount > 0 && u.notificationsEnabled !== false ? 'success' : 'warning'}`}>
+                      {u.notificationsEnabled === false
+                        ? 'Push Opted Out'
+                        : u.fcmTokensCount > 0
+                          ? `FCM Ready (${u.fcmTokensCount})`
+                          : 'No FCM Token'}
+                    </span>
+                    <span className={`pill ${u.channelStatus === 'READY' || u.channelStatus === 'ACTIVE' || u.channelStatus === 'CONNECTED' ? 'success' : 'info'}`}>
                       Channel: {u.channelStatus || 'NOT_CREATED'}
                     </span>
                     <span className={`pill ${u.accountStatus === 'ACTIVE' ? 'success' : 'error'}`}>
@@ -140,6 +147,14 @@ export default function UsersPage() {
                     </span>
                   </div>
                 </div>
+
+                {(u.favoriteGenres || []).length > 0 && (
+                  <div className="interest-pill-list">
+                    {u.favoriteGenres.slice(0, 6).map((g) => (
+                      <span key={g} className="interest-pill">{g}</span>
+                    ))}
+                  </div>
+                )}
 
                 <div className="action-row" style={{ marginTop: 14 }}>
                   <button

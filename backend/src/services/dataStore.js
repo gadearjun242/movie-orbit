@@ -75,6 +75,10 @@ export function createMongoStore() {
       const list = await Models.UserDevice.find({ userId });
       return list.map(toPlain);
     },
+    async listAllUserDevices() {
+      assertMongoReady();
+      return (await Models.UserDevice.find({})).map(toPlain);
+    },
     async deleteUserAccount(userId) {
       assertMongoReady();
       await Promise.all([
@@ -258,6 +262,10 @@ export function createMongoStore() {
       assertMongoReady();
       return (await Models.Favorite.find({ userId }).sort({ createdAt: -1 })).map(toPlain);
     },
+    async listAllFavorites() {
+      assertMongoReady();
+      return (await Models.Favorite.find({})).map(toPlain);
+    },
     async addFavorite(userId, movieId) {
       assertMongoReady();
       const doc = await Models.Favorite.findOneAndUpdate(
@@ -274,6 +282,10 @@ export function createMongoStore() {
     async listWatchProgress(userId) {
       assertMongoReady();
       return (await Models.WatchProgress.find({ userId }).sort({ updatedAt: -1 })).map(toPlain);
+    },
+    async listAllWatchProgress() {
+      assertMongoReady();
+      return (await Models.WatchProgress.find({})).map(toPlain);
     },
     async upsertWatchProgressLww(userId, movieId, { positionMs, durationMs, completed, clientUpdatedAt }) {
       assertMongoReady();
@@ -301,6 +313,10 @@ export function createMongoStore() {
       const existing = await Models.UserPreference.findOne({ userId });
       return existing ? toPlain(existing) : { userId, favoriteGenres: [], preferredLanguages: [], dismissedMovieIds: [], playbackQuality: 'Auto quality', wifiOnlyDownloads: false, notificationsEnabled: true, recommendationsConsent: true, analyticsConsent: false, appLanguage: 'English' };
     },
+    async listAllUserPreferences() {
+      assertMongoReady();
+      return (await Models.UserPreference.find({})).map(toPlain);
+    },
     async upsertPreferencesLww(userId, patch) {
       assertMongoReady();
       const incomingDate = patch.clientUpdatedAt ? new Date(patch.clientUpdatedAt) : new Date();
@@ -318,6 +334,12 @@ export function createMongoStore() {
     async listNotifications(userId) {
       assertMongoReady();
       return (await Models.Notification.find({ userId }).sort({ createdAt: -1 }).limit(100)).map(toPlain);
+    },
+    async listNotificationHistory({ limit = 100, kind } = {}) {
+      assertMongoReady();
+      const filter = {};
+      if (kind && kind !== 'ALL') filter.kind = kind;
+      return (await Models.Notification.find(filter).sort({ createdAt: -1 }).limit(Math.min(500, limit))).map(toPlain);
     },
     async createNotification(notif) {
       assertMongoReady();
@@ -516,6 +538,9 @@ export function createMemoryStore() {
     async listUserDevices(userId) {
       return state.devices.filter((d) => d.userId === userId).map((d) => ({ ...d }));
     },
+    async listAllUserDevices() {
+      return state.devices.map((d) => ({ ...d }));
+    },
     async deleteUserAccount(userId) {
       state.devices = state.devices.filter((d) => d.userId !== userId);
       state.tgConnections = state.tgConnections.filter((c) => c.userId !== userId);
@@ -680,6 +705,9 @@ export function createMemoryStore() {
     async listFavorites(userId) {
       return state.favorites.filter((f) => f.userId === userId);
     },
+    async listAllFavorites() {
+      return [...state.favorites];
+    },
     async addFavorite(userId, movieId) {
       let fav = state.favorites.find((f) => f.userId === userId && f.movieId === movieId);
       if (!fav) {
@@ -693,6 +721,9 @@ export function createMemoryStore() {
     },
     async listWatchProgress(userId) {
       return state.progress.filter((p) => p.userId === userId);
+    },
+    async listAllWatchProgress() {
+      return [...state.progress];
     },
     async upsertWatchProgressLww(userId, movieId, { positionMs, durationMs, completed, clientUpdatedAt }) {
       const incomingDate = clientUpdatedAt ? new Date(clientUpdatedAt) : new Date();
@@ -727,6 +758,9 @@ export function createMemoryStore() {
         }
       );
     },
+    async listAllUserPreferences() {
+      return [...state.preferences];
+    },
     async upsertPreferencesLww(userId, patch) {
       const incomingDate = patch.clientUpdatedAt ? new Date(patch.clientUpdatedAt) : new Date();
       let pref = state.preferences.find((p) => p.userId === userId);
@@ -743,6 +777,12 @@ export function createMemoryStore() {
     },
     async listNotifications(userId) {
       return state.notifications.filter((n) => n.userId === userId).sort((a, b) => b.createdAt - a.createdAt);
+    },
+    async listNotificationHistory({ limit = 100, kind } = {}) {
+      return state.notifications
+        .filter((n) => !kind || kind === 'ALL' || n.kind === kind)
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+        .slice(0, Math.min(500, limit));
     },
     async createNotification(notif) {
       const item = { publicId: `ntf_${randomTokenId(8)}`, isRead: false, createdAt: new Date(), ...notif };

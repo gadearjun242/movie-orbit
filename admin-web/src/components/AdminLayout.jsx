@@ -6,6 +6,7 @@ import {
   IconAds,
   IconAudit,
   IconBell,
+  IconDeliveries,
   IconMenu,
   IconMore,
   IconMovies,
@@ -20,8 +21,9 @@ const ROUTE_TITLES = [
   { prefix: '/movies/', title: 'Edit Movie' },
   { prefix: '/movies', title: 'Movies Catalogue' },
   { prefix: '/ingestion', title: 'Telegram Channel Videos' },
+  { prefix: '/deliveries', title: 'Delivery Queue' },
   { prefix: '/ads', title: 'Ad Campaigns' },
-  { prefix: '/notifications', title: 'Push Notifications' },
+  { prefix: '/notifications', title: 'Notifications & Recommendations' },
   { prefix: '/users/', title: 'User Details' },
   { prefix: '/users', title: 'Users & Accounts' },
   { prefix: '/audit', title: 'Admin Audit Logs' }
@@ -30,7 +32,7 @@ const ROUTE_TITLES = [
 export default function AdminLayout() {
   const { adminUser, readiness, connectionError, logout, refreshSystemStatus } = useAuth();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [badges, setBadges] = useState({ unmatchedAssets: 0, drafts: 0 });
+  const [badges, setBadges] = useState({ unmatchedAssets: 0, drafts: 0, failedDeliveries: 0, queuedDeliveries: 0 });
   const [toast, setToast] = useState(null);
   const location = useLocation();
   const navigate = useNavigate();
@@ -40,7 +42,9 @@ export default function AdminLayout() {
       const ov = await adminApi.getOverview().catch(() => null);
       setBadges({
         unmatchedAssets: ov?.kpis?.unmatchedAssets ?? 0,
-        drafts: ov?.kpis?.draftMovies ?? 0
+        drafts: ov?.kpis?.draftMovies ?? 0,
+        failedDeliveries: ov?.kpis?.failedDeliveries ?? 0,
+        queuedDeliveries: ov?.kpis?.queuedDeliveries ?? 0
       });
     } catch {
       // Non-blocking badge refresh
@@ -72,6 +76,13 @@ export default function AdminLayout() {
     { to: '/overview', label: 'Overview', icon: IconOverview },
     { to: '/movies', label: 'Movies', icon: IconMovies, badge: badges.drafts || 0 },
     { to: '/ingestion', label: 'Telegram Videos', icon: IconTelegram, badge: badges.unmatchedAssets || 0 },
+    {
+      to: '/deliveries',
+      label: 'Deliveries',
+      icon: IconDeliveries,
+      badge: badges.failedDeliveries || badges.queuedDeliveries || 0,
+      warn: badges.failedDeliveries > 0
+    },
     { to: '/ads', label: 'Ad Campaigns', icon: IconAds },
     { to: '/notifications', label: 'Notifications', icon: IconBell },
     { to: '/users', label: 'Users', icon: IconUsers },
@@ -171,6 +182,9 @@ export default function AdminLayout() {
               </p>
             </div>
             <div className="action-row">
+              <button type="button" className="btn-secondary small" onClick={() => navigate('/notifications')}>
+                Push Studio
+              </button>
               <button type="button" className="btn-secondary small" onClick={() => { refreshSystemStatus(); loadBadges(); }}>
                 Check API
               </button>

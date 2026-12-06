@@ -6,9 +6,11 @@ import { ApiError, validateBody } from '../middleware/errorHandler.js';
 import { hashPassword, isSafeHttpUrl, signAdminToken, verifyPassword } from '../security/tokens.js';
 import { buildDashboardAnalytics } from '../services/analyticsService.js';
 import {
+  dispatchPersonalizedRecommendationNotifications,
   dispatchPushNotification,
   dispatchTopicPushNotification,
-  notifyAllUsersOfNewMovie
+  notifyAllUsersOfNewMovie,
+  renderDynamicNotificationText
 } from '../services/fcmService.js';
 import { callTelegramBotApi, extractSourcePostMedia } from '../services/telegramBotService.js';
 import { fetchTmdbMovieById, searchTmdbMovies } from '../services/tmdbService.js';
@@ -92,7 +94,20 @@ const AdminNotificationSchema = z.object({
   targetMovieId: z.string().max(64).optional(),
   targetRoute: z.string().max(200).optional(),
   imageUrl: z.string().max(512).optional(),
-  userId: z.string().max(64).optional()
+  userId: z.string().max(64).optional(),
+  segment: z.enum(['ALL', 'SINGLE_USER', 'GENRE', 'LANGUAGE', 'CONNECTED_CHANNEL', 'UNFINISHED_WATCH', 'RECOMMENDATIONS_OPTED_IN']).optional(),
+  segmentValue: z.string().max(80).optional()
+});
+
+const RecommendationRunSchema = z.object({
+  dryRun: z.boolean().optional(),
+  cooldownDays: z.number().int().min(0).max(90).optional(),
+  includeContinueWatching: z.boolean().optional(),
+  maxUsers: z.number().int().min(1).max(1000).optional()
+});
+
+const MovieFeaturedSchema = z.object({
+  isFeatured: z.boolean()
 });
 
 export function createAdminRouter(env, store, authLimiter) {
@@ -212,14 +227,28 @@ export function createAdminRouter(env, store, authLimiter) {
 
   router.get('/overview', requireAnyAdmin, async (req, res, next) => {
     try {
-      const [movies, assets, channels, campaigns, users, analyticsEvents, adEvents] = await Promise.all([
+      const [
+        movies,
+        assets,
+        channels,
+        campaigns,
+        users,
+        analyticsEvents,
+        adEvents,
+        deliveries,
+        userPreferences,
+        userDevices
+      ] = await Promise.all([
         store.listMovies(),
         store.listMovieAssets(),
         store.listConnectedChannelUsers(),
         store.listAdCampaigns(),
         store.listUsers(),
         store.listAnalyticsEvents(),
-        store.listAdEvents()
+        store.listAdEvents(),
+        store.listAllDeliveries(),
+        store.listAllUserPreferences ? store.listAllUserPreferences() : Promise.resolve([]),
+        store.listAllUserDevices ? store.listAllUserDevices() : Promise.resolve([])
       ]);
 
       const analytics = buildDashboardAnalytics({
@@ -227,9 +256,21 @@ export function createAdminRouter(env, store, authLimiter) {
         movies,
         analyticsEvents,
         adEvents,
+        userPreferences,
         fromDate: req.query.from,
         toDate: req.query.to
       });
+
+      const deliveriesSummary = {
+        total: deliveries.length,
+        queued: deliveries.filter((d) => d.state === 'QUEUED').length,
+        delivering: deliveries.filter((d) => d.state === 'DELIVERING').length,
+        delivered: deliveries.filter((d) => d.state === 'DELIVERED').length,
+        failed: deliveries.filter((d) => d.state === 'FAILED').length
+      };
+
+      const diagnostics = getConfigDiagnostics(env);
+      const uniqueFcmTokens = new Set(userDevices.map((d) => d.fcmToken).filter(Boolean)).size;
 
       return res.status(200).json({
         kpis: {
@@ -237,10 +278,19 @@ export function createAdminRouter(env, store, authLimiter) {
           draftMovies: movies.filter((m) => m.status === 'DRAFT').length,
           unmatchedAssets: assets.filter((a) => a.matchStatus !== 'LINKED').length,
           linkedChannels: channels.length,
-          activeAds: campaigns.filter((c) => c.status === 'ACTIVE').length
+          activeAds: campaigns.filter((c) => c.status === 'ACTIVE').length,
+          failedDeliveries: deliveriesSummary.failed,
+          queuedDeliveries: deliveriesSummary.queued,
+          pushReadyDevices: uniqueFcmTokens
+        },
+        deliveriesSummary,
+        notificationsSummary: {
+          fcmConfigured: diagnostics.fcmConfigured,
+          registeredTokens: uniqueFcmTokens,
+          optedInUsers: users.length - userPreferences.filter((p) => p.notificationsEnabled === false).length
         },
         analytics,
-        diagnostics: getConfigDiagnostics(env)
+        diagnostics
       });
     } catch (err) {
       return next(err);
@@ -317,6 +367,51 @@ export function createAdminRouter(env, store, authLimiter) {
         summary: `Deleted movie ${existing.title}`
       });
       return res.status(200).json({ deleted: true });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.patch('/movies/:movieId/featured', requireEditor, validateBody(MovieFeaturedSchema), async (req, res, next) => {
+    try {
+      const existing = await store.findMovieById(req.params.movieId);
+      if (!existing) {
+        return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not found.'));
+      }
+      const saved = await store.upsertMovie({
+        publicId: existing.publicId,
+        isFeatured: req.validatedBody.isFeatured
+      });
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'MOVIE_FEATURED_TOGGLED',
+        targetType: 'MOVIE',
+        targetId: saved.publicId,
+        summary: `${saved.title} featured=${saved.isFeatured}`
+      });
+      return res.status(200).json({ movie: saved });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/movies/:movieId/notify', requireEditor, async (req, res, next) => {
+    try {
+      const movie = await store.findMovieById(req.params.movieId);
+      if (!movie) {
+        return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not found.'));
+      }
+      const result = await notifyAllUsersOfNewMovie({ env, store, movie });
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'MOVIE_ALERT_SENT',
+        targetType: 'MOVIE',
+        targetId: movie.publicId,
+        summary: `Alerted ${result.notifiedUsers} users (${result.personalizedMatches} interest matches) for ${movie.title}`
+      });
+      return res.status(200).json(result);
     } catch (err) {
       return next(err);
     }
@@ -624,47 +719,226 @@ export function createAdminRouter(env, store, authLimiter) {
     }
   });
 
+  router.get('/notifications/templates', requireAnyAdmin, (_req, res) => {
+    return res.status(200).json({
+      tokens: ['{{firstName}}', '{{displayName}}', '{{movieTitle}}', '{{movieYear}}', '{{genre}}'],
+      templates: [
+        {
+          id: 'new_release_spotlight',
+          label: 'New Release Spotlight',
+          kind: 'NEW_MOVIE',
+          segment: 'ALL',
+          title: 'Now Streaming: {{movieTitle}} ({{movieYear}})',
+          body: 'Hey {{firstName}}, {{movieTitle}} just landed in MovieOrbit! Stream or download it offline now.',
+          targetRoute: ''
+        },
+        {
+          id: 'genre_interest_pick',
+          label: 'Genre Interest Match',
+          kind: 'RECOMMENDATION',
+          segment: 'GENRE',
+          title: '{{firstName}}, a fresh {{genre}} pick awaits',
+          body: 'Because you enjoy {{genre}}, check out {{movieTitle}} tonight on MovieOrbit.',
+          targetRoute: ''
+        },
+        {
+          id: 'continue_watching_nudge',
+          label: 'Continue Watching Nudge',
+          kind: 'RECOMMENDATION',
+          segment: 'UNFINISHED_WATCH',
+          title: 'Pick up where you left off, {{firstName}}',
+          body: 'Your watchlist is waiting — jump back into your unfinished movie in 1 tap.',
+          targetRoute: 'movieorbit://history'
+        },
+        {
+          id: 'channel_ready_reminder',
+          label: 'Personal Channel Reminder',
+          kind: 'TELEGRAM_ACCOUNT',
+          segment: 'CONNECTED_CHANNEL',
+          title: 'Your Personal Channel Is Ready',
+          body: 'Hi {{firstName}}, browse our latest full-HD releases ready for instant streaming or offline download.',
+          targetRoute: 'movieorbit://movies'
+        },
+        {
+          id: 'weekend_announcement',
+          label: 'Platform Announcement',
+          kind: 'ANNOUNCEMENT',
+          segment: 'ALL',
+          title: 'Weekend Cinema Drop on MovieOrbit',
+          body: 'Hey {{firstName}}, fresh titles and faster offline downloads are live. Explore what is trending now!',
+          targetRoute: 'movieorbit://home'
+        }
+      ]
+    });
+  });
+
+  router.get('/notifications/history', requireAnyAdmin, async (req, res, next) => {
+    try {
+      const kind = typeof req.query.kind === 'string' ? req.query.kind : 'ALL';
+      const [history, users, devices, prefs] = await Promise.all([
+        store.listNotificationHistory ? store.listNotificationHistory({ limit: 150, kind }) : Promise.resolve([]),
+        store.listUsers(),
+        store.listAllUserDevices ? store.listAllUserDevices() : Promise.resolve([]),
+        store.listAllUserPreferences ? store.listAllUserPreferences() : Promise.resolve([])
+      ]);
+      const userMap = new Map(users.map((u) => [u.publicId, u]));
+      const diagnostics = getConfigDiagnostics(env);
+      const uniqueTokens = new Set(devices.map((d) => d.fcmToken).filter(Boolean)).size;
+      const optedOutCount = prefs.filter((p) => p.notificationsEnabled === false).length;
+
+      return res.status(200).json({
+        diagnostics: {
+          fcmConfigured: diagnostics.fcmConfigured,
+          registeredTokens: uniqueTokens,
+          totalUsers: users.length,
+          optedInUsers: Math.max(0, users.length - optedOutCount)
+        },
+        notifications: history.map((item) => ({
+          ...item,
+          userDisplayName: userMap.get(item.userId)?.displayName || item.userId
+        }))
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/notifications/recommendations/run', requireEditor, validateBody(RecommendationRunSchema), async (req, res, next) => {
+    try {
+      const opts = req.validatedBody || {};
+      const result = await dispatchPersonalizedRecommendationNotifications({
+        env,
+        store,
+        dryRun: Boolean(opts.dryRun),
+        cooldownDays: opts.cooldownDays ?? 7,
+        includeContinueWatching: opts.includeContinueWatching !== false,
+        maxUsers: opts.maxUsers ?? 200
+      });
+
+      if (!opts.dryRun) {
+        await store.createAuditLog({
+          adminId: req.admin.publicId,
+          adminEmail: req.admin.email,
+          action: 'RECOMMENDATION_NOTIFICATIONS_SENT',
+          targetType: 'NOTIFICATION',
+          summary: `Sent ${result.sent} personalized recommendation alert(s) to ${result.eligibleUsers} eligible user(s)`
+        });
+      }
+
+      return res.status(200).json(result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   router.post('/notifications', requireEditor, validateBody(AdminNotificationSchema), async (req, res, next) => {
     try {
-      const targetUsers = req.validatedBody.userId
-        ? [{ publicId: req.validatedBody.userId }]
-        : await store.listUsers();
+      const payload = req.validatedBody;
+      if (payload.imageUrl && !isSafeHttpUrl(payload.imageUrl)) {
+        return next(new ApiError(400, 'UNSAFE_IMAGE_URL', 'imageUrl must use public http or https URLs.'));
+      }
+      if (payload.targetRoute && !payload.targetRoute.startsWith('movieorbit://')) {
+        return next(new ApiError(400, 'INVALID_TARGET_ROUTE', 'targetRoute must use the movieorbit:// scheme.'));
+      }
+
+      const [allUsers, allPrefs, connectedChannels, allProgress, linkedMovie] = await Promise.all([
+        store.listUsers(),
+        store.listAllUserPreferences ? store.listAllUserPreferences() : Promise.resolve([]),
+        store.listConnectedChannelUsers(),
+        store.listAllWatchProgress ? store.listAllWatchProgress() : Promise.resolve([]),
+        payload.targetMovieId ? store.findMovieById(payload.targetMovieId) : Promise.resolve(null)
+      ]);
+
+      const prefByUser = new Map(allPrefs.map((p) => [p.userId, p]));
+      const connectedIds = new Set(connectedChannels.map((c) => c.userId));
+      const unfinishedUserIds = new Set(
+        allProgress.filter((w) => !w.completed && (Number(w.positionMs) || 0) > 60_000).map((w) => w.userId)
+      );
+
+      const segment = payload.userId ? 'SINGLE_USER' : (payload.segment || 'ALL');
+      const segmentValue = (payload.segmentValue || '').trim().toLowerCase();
+
+      let targetUsers = allUsers.filter((u) => u.accountStatus !== 'SUSPENDED' && u.accountStatus !== 'DELETED');
+      if (segment === 'SINGLE_USER' && payload.userId) {
+        targetUsers = allUsers.filter((u) => u.publicId === payload.userId);
+      } else if (segment === 'GENRE' && segmentValue) {
+        targetUsers = targetUsers.filter((u) => {
+          const prefs = prefByUser.get(u.publicId);
+          return (prefs?.favoriteGenres || []).some((g) => g.toLowerCase() === segmentValue);
+        });
+      } else if (segment === 'LANGUAGE' && segmentValue) {
+        targetUsers = targetUsers.filter((u) => {
+          const prefs = prefByUser.get(u.publicId);
+          return (
+            (prefs?.preferredLanguages || []).some((l) => l.toLowerCase() === segmentValue) ||
+            (prefs?.appLanguage || '').toLowerCase() === segmentValue
+          );
+        });
+      } else if (segment === 'CONNECTED_CHANNEL') {
+        targetUsers = targetUsers.filter((u) => connectedIds.has(u.publicId));
+      } else if (segment === 'UNFINISHED_WATCH') {
+        targetUsers = targetUsers.filter((u) => unfinishedUserIds.has(u.publicId));
+      } else if (segment === 'RECOMMENDATIONS_OPTED_IN') {
+        targetUsers = targetUsers.filter((u) => {
+          const prefs = prefByUser.get(u.publicId);
+          return !prefs || prefs.recommendationsConsent !== false;
+        });
+      }
+
+      const resolvedImageUrl = payload.imageUrl || linkedMovie?.posterUrl || linkedMovie?.backdropUrl || '';
+      const hasDynamicTokens = /\{\{\s*(displayName|firstName)\s*\}\}/i.test(`${payload.title} ${payload.body}`);
 
       let sent = 0;
+      let fcmDispatchedCount = 0;
       for (const u of targetUsers) {
-        await dispatchPushNotification({
+        const prefs = prefByUser.get(u.publicId);
+        const userGenre = (prefs?.favoriteGenres || [])[0] || (linkedMovie?.genres || [])[0] || '';
+        const renderedTitle = renderDynamicNotificationText(payload.title, {
+          user: u,
+          movie: linkedMovie,
+          genre: payload.segment === 'GENRE' && payload.segmentValue ? payload.segmentValue : userGenre
+        });
+        const renderedBody = renderDynamicNotificationText(payload.body, {
+          user: u,
+          movie: linkedMovie,
+          genre: payload.segment === 'GENRE' && payload.segmentValue ? payload.segmentValue : userGenre
+        });
+        const resPush = await dispatchPushNotification({
           store,
           env,
           userId: u.publicId,
-          title: req.validatedBody.title,
-          body: req.validatedBody.body,
-          kind: req.validatedBody.kind,
-          targetMovieId: req.validatedBody.targetMovieId || '',
-          targetRoute: req.validatedBody.targetRoute || '',
-          imageUrl: req.validatedBody.imageUrl || ''
+          title: renderedTitle,
+          body: renderedBody,
+          kind: payload.kind,
+          targetMovieId: payload.targetMovieId || '',
+          targetRoute: payload.targetRoute || '',
+          imageUrl: resolvedImageUrl
         });
         sent += 1;
+        if (resPush.fcmDispatched) fcmDispatchedCount += 1;
       }
-      if (!req.validatedBody.userId) {
+
+      if (segment === 'ALL' && !hasDynamicTokens) {
         await dispatchTopicPushNotification({
           env,
-          topic: req.validatedBody.kind === 'NEW_MOVIE' ? 'movieorbit_new_movies' : 'movieorbit_all',
-          title: req.validatedBody.title,
-          body: req.validatedBody.body,
-          kind: req.validatedBody.kind,
-          targetMovieId: req.validatedBody.targetMovieId || '',
-          targetRoute: req.validatedBody.targetRoute || '',
-          imageUrl: req.validatedBody.imageUrl || ''
+          topic: payload.kind === 'NEW_MOVIE' ? 'movieorbit_new_movies' : 'movieorbit_all',
+          title: renderDynamicNotificationText(payload.title, { movie: linkedMovie }),
+          body: renderDynamicNotificationText(payload.body, { movie: linkedMovie }),
+          kind: payload.kind,
+          targetMovieId: payload.targetMovieId || '',
+          targetRoute: payload.targetRoute || '',
+          imageUrl: resolvedImageUrl
         }).catch(() => {});
       }
+
       await store.createAuditLog({
         adminId: req.admin.publicId,
         adminEmail: req.admin.email,
         action: 'NOTIFICATION_SENT',
         targetType: 'NOTIFICATION',
-        summary: `${req.validatedBody.title} -> ${sent} users`
+        summary: `[${segment}${payload.segmentValue ? `:${payload.segmentValue}` : ''}] ${payload.title} -> ${sent} user(s)`
       });
-      return res.status(200).json({ sent });
+      return res.status(200).json({ sent, fcmDispatchedCount, segment });
     } catch (err) {
       return next(err);
     }
@@ -672,14 +946,24 @@ export function createAdminRouter(env, store, authLimiter) {
 
   router.get('/users', requireAnyAdmin, async (_req, res, next) => {
     try {
-      const [users, channels] = await Promise.all([
+      const [users, channels, allPrefs, allDevices] = await Promise.all([
         store.listUsers(),
-        store.listTelegramChannels()
+        store.listTelegramChannels(),
+        store.listAllUserPreferences ? store.listAllUserPreferences() : Promise.resolve([]),
+        store.listAllUserDevices ? store.listAllUserDevices() : Promise.resolve([])
       ]);
       const channelByUser = new Map(channels.map((ch) => [ch.userId, ch]));
+      const prefByUser = new Map(allPrefs.map((p) => [p.userId, p]));
+      const tokensByUser = new Map();
+      for (const dev of allDevices) {
+        if (dev.fcmToken) {
+          tokensByUser.set(dev.userId, (tokensByUser.get(dev.userId) || 0) + 1);
+        }
+      }
       return res.status(200).json({
         users: users.map((u) => {
           const ch = channelByUser.get(u.publicId);
+          const pref = prefByUser.get(u.publicId);
           return {
             id: u.publicId,
             displayName: u.displayName,
@@ -688,6 +972,10 @@ export function createAdminRouter(env, store, authLimiter) {
             accountStatus: u.accountStatus,
             channelStatus: ch?.status || 'NOT_CREATED',
             channelTitle: ch?.channelTitle || '',
+            favoriteGenres: pref?.favoriteGenres || [],
+            preferredLanguages: pref?.preferredLanguages || [],
+            notificationsEnabled: pref ? pref.notificationsEnabled !== false : true,
+            fcmTokensCount: tokensByUser.get(u.publicId) || 0,
             createdAt: u.createdAt,
             lastActiveAt: u.lastActiveAt
           };
@@ -731,12 +1019,15 @@ export function createAdminRouter(env, store, authLimiter) {
           : { status: 'NOT_CREATED', channelTitle: 'MovieOrbit — My Movies', botPermissionsVerified: false },
         stats: {
           devicesCount: devices.length,
+          fcmTokensCount: devices.filter((d) => Boolean(d.fcmToken)).length,
           favoritesCount: favorites.length,
           watchedCount: progress.length
         },
         preferences: {
           favoriteGenres: preferences?.favoriteGenres || [],
           preferredLanguages: preferences?.preferredLanguages || [],
+          notificationsEnabled: preferences?.notificationsEnabled !== false,
+          recommendationsConsent: preferences?.recommendationsConsent !== false,
           appLanguage: preferences?.appLanguage || 'English'
         },
         deliveries

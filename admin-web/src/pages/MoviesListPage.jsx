@@ -74,6 +74,33 @@ export default function MoviesListPage() {
     }
   }
 
+  async function handleToggleFeatured(movie) {
+    setBusyId(movie.publicId);
+    try {
+      await adminApi.toggleMovieFeatured(movie.publicId, !movie.isFeatured);
+      showToast(`${movie.title} ${movie.isFeatured ? 'removed from Featured' : 'marked as Featured'}.`);
+      await loadCatalogue();
+    } catch (err) {
+      showToast(err.message || 'Featured toggle failed.', 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleNotifyUsers(movie) {
+    setBusyId(movie.publicId);
+    try {
+      const res = await adminApi.notifyMovieUsers(movie.publicId);
+      showToast(
+        `Sent alert for "${movie.title}" to ${res.notifiedUsers ?? 0} user(s) (${res.personalizedMatches ?? 0} interest-matched).`
+      );
+    } catch (err) {
+      showToast(err.message || 'Could not send movie notification.', 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
   async function confirmDeleteMovie() {
     if (!deleteTarget) return;
     setBusyId(deleteTarget.publicId);
@@ -193,6 +220,24 @@ export default function MoviesListPage() {
                   >
                     {m.status === 'PUBLISHED' ? 'Move to Draft' : 'Publish Now'}
                   </button>
+                  <button
+                    type="button"
+                    className="btn-secondary small"
+                    disabled={busy}
+                    onClick={() => handleToggleFeatured(m)}
+                  >
+                    {m.isFeatured ? '★ Featured' : '☆ Feature'}
+                  </button>
+                  {m.status === 'PUBLISHED' && (
+                    <button
+                      type="button"
+                      className="btn-secondary small"
+                      disabled={busy}
+                      onClick={() => handleNotifyUsers(m)}
+                    >
+                      Notify Users
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-danger small"

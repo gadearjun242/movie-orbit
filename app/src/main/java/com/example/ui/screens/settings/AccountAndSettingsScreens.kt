@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -111,6 +112,14 @@ import com.example.ui.theme.MoTextPrimary
 import com.example.ui.theme.MoTextSecondary
 import com.example.ui.theme.MoWarning
 
+private enum class NotificationFilterTab(val label: String) {
+  ALL("All"),
+  NEW_MOVIES("New Movies"),
+  FOR_YOU("For You"),
+  DOWNLOADS("Downloads"),
+  ALERTS("Alerts")
+}
+
 @Composable
 fun NotificationsScreen(
   notifications: List<NotificationItem>,
@@ -118,6 +127,21 @@ fun NotificationsScreen(
   onMarkAllRead: () -> Unit,
   onNotificationClick: (NotificationItem) -> Unit,
 ) {
+  var selectedFilter by remember { mutableStateOf(NotificationFilterTab.ALL) }
+  val filteredNotifications = remember(notifications, selectedFilter) {
+    when (selectedFilter) {
+      NotificationFilterTab.ALL -> notifications
+      NotificationFilterTab.NEW_MOVIES -> notifications.filter { it.kind == NotificationKind.NEW_MOVIE }
+      NotificationFilterTab.FOR_YOU -> notifications.filter {
+        it.kind == NotificationKind.RECOMMENDATION || it.kind == NotificationKind.FAVORITE_UPDATE
+      }
+      NotificationFilterTab.DOWNLOADS -> notifications.filter { it.kind == NotificationKind.DOWNLOAD_COMPLETE }
+      NotificationFilterTab.ALERTS -> notifications.filter {
+        it.kind == NotificationKind.TELEGRAM_ACCOUNT || it.kind == NotificationKind.ANNOUNCEMENT
+      }
+    }
+  }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -137,73 +161,112 @@ fun NotificationsScreen(
         MovieOrbitEmptyState(
           icon = Icons.Filled.NotificationsNone,
           title = "No notifications yet",
-          subtitle = "Updates about new films, downloads, and your personal MovieOrbit channel will appear here.",
+          subtitle = "Updates about new films, personalized recommendations, downloads, and your personal channel will appear here.",
         )
       }
     } else {
-      LazyColumn(
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+      LazyRow(
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        items(notifications, key = { it.id }) { item ->
-          val (icon, tint, categoryLabel) = when (item.kind) {
-            NotificationKind.NEW_MOVIE -> Triple(Icons.Filled.Movie, MoOrangePrimary, "New Movie")
-            NotificationKind.FAVORITE_UPDATE -> Triple(Icons.Filled.Favorite, MoOrangePrimary, "Favorite")
-            NotificationKind.TELEGRAM_ACCOUNT -> Triple(Icons.Filled.CheckCircle, MoSuccess, "Account")
-            NotificationKind.DOWNLOAD_COMPLETE -> Triple(Icons.Filled.Download, MoSuccess, "Download")
-            NotificationKind.RECOMMENDATION -> Triple(Icons.Filled.Notifications, MoOrangePrimary, "For You")
-            NotificationKind.ANNOUNCEMENT -> Triple(Icons.Filled.Campaign, MoWarning, "Announcement")
-          }
+        items(NotificationFilterTab.entries) { tab ->
+          val active = selectedFilter == tab
           Surface(
-            onClick = { onNotificationClick(item) },
-            shape = RoundedCornerShape(18.dp),
-            color = MoSurfaceRaised,
-            border = BorderStroke(1.dp, if (item.isUnread) MoOrangePrimary.copy(alpha = 0.35f) else MoBorderSubtle),
+            onClick = { selectedFilter = tab },
+            shape = RoundedCornerShape(999.dp),
+            color = if (active) MoOrangePrimary.copy(alpha = 0.18f) else MoSurfaceRaised,
+            border = BorderStroke(1.dp, if (active) MoOrangePrimary else MoBorderSubtle),
             modifier = Modifier
-              .fillMaxWidth()
-              .testTag("notification_item_${item.id}"),
+              .height(40.dp)
+              .testTag("notif_filter_${tab.name.lowercase()}"),
           ) {
-            Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
-              Box(
-                modifier = Modifier
-                  .size(44.dp)
-                  .clip(CircleShape)
-                  .background(tint.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center,
-              ) {
-                Icon(icon, contentDescription = categoryLabel, tint = tint, modifier = Modifier.size(22.dp))
-              }
-              Spacer(modifier = Modifier.width(14.dp))
-              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.padding(horizontal = 14.dp),
+            ) {
+              Text(
+                text = tab.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (active) MoOrangePrimary else MoTextSecondary,
+              )
+            }
+          }
+        }
+      }
+
+      if (filteredNotifications.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          MovieOrbitEmptyState(
+            icon = Icons.Filled.NotificationsNone,
+            title = "Nothing in ${selectedFilter.label}",
+            subtitle = "Switch tabs above to view all MovieOrbit alerts and recommendations.",
+          )
+        }
+      } else {
+        LazyColumn(
+          contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          items(filteredNotifications, key = { it.id }) { item ->
+            val (icon, tint, categoryLabel) = when (item.kind) {
+              NotificationKind.NEW_MOVIE -> Triple(Icons.Filled.Movie, MoOrangePrimary, "New Movie")
+              NotificationKind.FAVORITE_UPDATE -> Triple(Icons.Filled.Favorite, MoOrangePrimary, "Favorite")
+              NotificationKind.TELEGRAM_ACCOUNT -> Triple(Icons.Filled.CheckCircle, MoSuccess, "Account")
+              NotificationKind.DOWNLOAD_COMPLETE -> Triple(Icons.Filled.Download, MoSuccess, "Download")
+              NotificationKind.RECOMMENDATION -> Triple(Icons.Filled.Notifications, MoOrangePrimary, "For You")
+              NotificationKind.ANNOUNCEMENT -> Triple(Icons.Filled.Campaign, MoWarning, "Announcement")
+            }
+            Surface(
+              onClick = { onNotificationClick(item) },
+              shape = RoundedCornerShape(18.dp),
+              color = MoSurfaceRaised,
+              border = BorderStroke(1.dp, if (item.isUnread) MoOrangePrimary.copy(alpha = 0.35f) else MoBorderSubtle),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("notification_item_${item.id}"),
+            ) {
+              Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
+                Box(
+                  modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(tint.copy(alpha = 0.16f)),
+                  contentAlignment = Alignment.Center,
                 ) {
-                  Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MoTextPrimary,
-                    modifier = Modifier.weight(1f),
-                  )
-                  Spacer(modifier = Modifier.width(8.dp))
-                  Box(
-                    modifier = Modifier
-                      .clip(CircleShape)
-                      .background(tint.copy(alpha = 0.14f))
-                      .padding(horizontal = 8.dp, vertical = 2.dp),
+                  Icon(icon, contentDescription = categoryLabel, tint = tint, modifier = Modifier.size(22.dp))
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                   ) {
-                    Text(categoryLabel, style = MaterialTheme.typography.labelSmall, color = tint)
+                    Text(
+                      text = item.title,
+                      style = MaterialTheme.typography.titleMedium,
+                      color = MoTextPrimary,
+                      modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                      modifier = Modifier
+                        .clip(CircleShape)
+                        .background(tint.copy(alpha = 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                      Text(categoryLabel, style = MaterialTheme.typography.labelSmall, color = tint)
+                    }
+                    if (item.isUnread) {
+                      Spacer(modifier = Modifier.width(6.dp))
+                      Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(MoOrangePrimary))
+                    }
                   }
-                  if (item.isUnread) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(MoOrangePrimary))
+                  if (item.body.isNotBlank()) {
+                    Text(item.body, style = MaterialTheme.typography.bodyMedium, color = MoTextSecondary)
                   }
+                  Text(item.timestampLabel, style = MaterialTheme.typography.bodySmall, color = MoTextMuted)
                 }
-                if (item.body.isNotBlank()) {
-                  Text(item.body, style = MaterialTheme.typography.bodyMedium, color = MoTextSecondary)
-                }
-                Text(item.timestampLabel, style = MaterialTheme.typography.bodySmall, color = MoTextMuted)
               }
             }
           }

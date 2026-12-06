@@ -91,6 +91,13 @@ export const adminApi = {
   },
   listMovies: () => apiRequest('/admin/movies'),
   saveMovie: (body) => apiRequest('/admin/movies', { method: 'POST', body }),
+  toggleMovieFeatured: (movieId, isFeatured) =>
+    apiRequest(`/admin/movies/${encodeURIComponent(movieId)}/featured`, {
+      method: 'PATCH',
+      body: { isFeatured }
+    }),
+  notifyMovieUsers: (movieId) =>
+    apiRequest(`/admin/movies/${encodeURIComponent(movieId)}/notify`, { method: 'POST' }),
   deleteMovie: (movieId) => apiRequest(`/admin/movies/${encodeURIComponent(movieId)}`, { method: 'DELETE' }),
   searchTmdb: (q) => apiRequest(`/admin/tmdb/search?q=${encodeURIComponent(q)}`),
   importTmdb: (tmdbId, opts = {}) =>
@@ -111,6 +118,11 @@ export const adminApi = {
   saveAd: (body) => apiRequest('/admin/ads', { method: 'POST', body }),
   deleteAd: (campaignId) => apiRequest(`/admin/ads/${encodeURIComponent(campaignId)}`, { method: 'DELETE' }),
   sendNotification: (body) => apiRequest('/admin/notifications', { method: 'POST', body }),
+  getNotificationTemplates: () => apiRequest('/admin/notifications/templates'),
+  getNotificationHistory: (kind = 'ALL') =>
+    apiRequest(`/admin/notifications/history?kind=${encodeURIComponent(kind)}`),
+  runRecommendationNotifications: (body) =>
+    apiRequest('/admin/notifications/recommendations/run', { method: 'POST', body }),
   listUsers: () => apiRequest('/admin/users'),
   getUserDetail: (userId) => apiRequest(`/admin/users/${encodeURIComponent(userId)}`),
   updateUserStatus: (userId, accountStatus) =>

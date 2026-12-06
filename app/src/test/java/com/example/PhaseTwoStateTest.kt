@@ -296,5 +296,13 @@ class PhaseTwoStateTest {
       "movieorbit://notifications",
       NotificationDeepLinkRouter.resolveDeepLink("ANNOUNCEMENT", null, null),
     )
+    assertEquals(
+      "movieorbit://movies",
+      NotificationDeepLinkRouter.resolveDeepLink("ANNOUNCEMENT", null, "movieorbit://movies"),
+    )
+    assertEquals(
+      "movieorbit://history",
+      NotificationDeepLinkRouter.resolveDeepLink("RECOMMENDATION", null, "movieorbit://history"),
+    )
   }
 }
