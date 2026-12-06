@@ -311,3 +311,111 @@ test('Admin claim locks after first admin, admin CRUD manages movies/ads, and ad
     await new Promise((r) => server.close(r));
   }
 });
+
+test('Admin /auth/me, manual Telegram asset registration, movie delete, delivery retry, and user moderation work end-to-end', async () => {
+  const { server, baseUrl, store } = await createTestServer();
+  try {
+    const claimRes = await fetch(`${baseUrl}/api/v1/admin/auth/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'ops@movieorbit.app', password: 'StrongPassword123!' })
+    });
+    const { accessToken: adminToken } = await claimRes.json();
+
+    const meRes = await fetch(`${baseUrl}/api/v1/admin/auth/me`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(meRes.status, 200);
+    assert.equal((await meRes.json()).admin.email, 'ops@movieorbit.app');
+
+    // Register manual Telegram source video without webhook or TMDB
+    const assetRes = await fetch(`${baseUrl}/api/v1/admin/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        sourceMessageId: 405,
+        fileName: 'Indie_Cut_1080p.mp4',
+        fileSizeBytes: 1500000000,
+        durationSeconds: 5400,
+        qualityLabel: '1080p'
+      })
+    });
+    assert.equal(assetRes.status, 201);
+    const { asset } = await assetRes.json();
+
+    // Publish manual movie with poster + backdrop + cast linked to that asset (no TMDB)
+    const movieRes = await fetch(`${baseUrl}/api/v1/admin/movies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        title: 'Indie Cut',
+        synopsis: 'Hand-curated manual release.',
+        posterUrl: 'https://cdn.example.com/poster.jpg',
+        backdropUrl: 'https://cdn.example.com/banner.jpg',
+        cast: [{ name: 'Maya Lin', characterName: 'Elena' }],
+        status: 'PUBLISHED',
+        assetId: asset.publicId
+      })
+    });
+    assert.equal(movieRes.status, 200);
+    const { movie } = await movieRes.json();
+    assert.equal(movie.ratingSource, 'ADMIN');
+    assert.equal(movie.backdropUrl, 'https://cdn.example.com/banner.jpg');
+
+    // Create test user + failed delivery and retry it
+    const user = await store.upsertTelegramUser({ telegramUserId: '551199', displayName: 'Viewer One', username: '@viewerone' });
+    await store.upsertDelivery({
+      userId: user.publicId,
+      movieId: movie.publicId,
+      assetId: asset.publicId,
+      telegramChannelId: '-100555666',
+      state: 'FAILED',
+      lastError: 'Temporary flood wait'
+    });
+
+    const retryOne = await fetch(`${baseUrl}/api/v1/admin/deliveries/${user.publicId}/${movie.publicId}/retry`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(retryOne.status, 200);
+    assert.equal((await retryOne.json()).delivery.state, 'QUEUED');
+
+    // Suspend then inspect then delete user
+    const suspendRes = await fetch(`${baseUrl}/api/v1/admin/users/${user.publicId}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ accountStatus: 'SUSPENDED' })
+    });
+    assert.equal(suspendRes.status, 200);
+    assert.equal((await suspendRes.json()).user.accountStatus, 'SUSPENDED');
+
+    const detailRes = await fetch(`${baseUrl}/api/v1/admin/users/${user.publicId}`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(detailRes.status, 200);
+    assert.equal((await detailRes.json()).user.accountStatus, 'SUSPENDED');
+
+    const delUserRes = await fetch(`${baseUrl}/api/v1/admin/users/${user.publicId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(delUserRes.status, 200);
+
+    // Delete movie unlinks asset cleanly, then delete asset
+    const delMovieRes = await fetch(`${baseUrl}/api/v1/admin/movies/${movie.publicId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(delMovieRes.status, 200);
+    const updatedAsset = (await store.listMovieAssets()).find((a) => a.publicId === asset.publicId);
+    assert.equal(updatedAsset.matchStatus, 'UNMATCHED');
+
+    const delAssetRes = await fetch(`${baseUrl}/api/v1/admin/assets/${asset.publicId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(delAssetRes.status, 200);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

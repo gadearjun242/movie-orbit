@@ -1,15 +1,37 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate, useOutletContext } from 'react-router-dom';
+import { adminApi } from '../api/client.js';
+import { useAuth } from '../context/AuthContext.jsx';
 
-export default function OverviewPanel({
-  overview,
-  readiness,
-  fromDate,
-  toDate,
-  onFromChange,
-  onToChange,
-  onRefresh,
-  onNavigate
-}) {
+export default function OverviewPage() {
+  const { readiness } = useAuth();
+  const { refreshBadges } = useOutletContext();
+  const navigate = useNavigate();
+
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [overview, setOverview] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await adminApi.getOverview(fromDate, toDate);
+      setOverview(data);
+      refreshBadges();
+    } catch (err) {
+      setError(err.message || 'Failed to load overview metrics.');
+    } finally {
+      setLoading(false);
+    }
+  }, [fromDate, toDate, refreshBadges]);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
   const kpis = overview?.kpis || {};
   const analytics = overview?.analytics || {};
   const integrations = readiness?.integrations || overview?.diagnostics || {};
@@ -21,45 +43,52 @@ export default function OverviewPanel({
 
   return (
     <div className="panel-stack">
+      {error && <div className="card alert error">{error}</div>}
+
       <div className="card filter-bar">
         <div className="filter-group">
           <label className="field inline">
             <span>From</span>
-            <input type="date" value={fromDate} onChange={(e) => onFromChange(e.target.value)} />
+            <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
           </label>
           <label className="field inline">
             <span>To</span>
-            <input type="date" value={toDate} onChange={(e) => onToChange(e.target.value)} />
+            <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
           </label>
         </div>
-        <button type="button" className="btn-secondary" onClick={onRefresh}>
-          Refresh Metrics
-        </button>
+        <div className="action-row">
+          <button type="button" className="btn-primary small" onClick={() => navigate('/movies/new')}>
+            + Add Movie
+          </button>
+          <button type="button" className="btn-secondary small" onClick={loadOverview} disabled={loading}>
+            {loading ? 'Refreshing...' : 'Refresh'}
+          </button>
+        </div>
       </div>
 
       <section className="kpi-grid" aria-label="Catalogue and User KPIs">
-        <div className="card">
+        <button type="button" className="card kpi-card" onClick={() => navigate('/movies')}>
           <div className="kpi-label">Published Movies</div>
           <div className="kpi-value">{kpis.publishedMovies ?? 0}</div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Ingestion Drafts</div>
+        </button>
+        <button type="button" className="card kpi-card" onClick={() => navigate('/movies')}>
+          <div className="kpi-label">Draft Movies</div>
           <div className="kpi-value">{kpis.draftMovies ?? 0}</div>
-        </div>
-        <div className="card">
+        </button>
+        <button type="button" className="card kpi-card" onClick={() => navigate('/ingestion')}>
           <div className="kpi-label">Unmatched Assets</div>
           <div className="kpi-value">{kpis.unmatchedAssets ?? 0}</div>
-        </div>
-        <div className="card">
+        </button>
+        <button type="button" className="card kpi-card" onClick={() => navigate('/deliveries')}>
           <div className="kpi-label">Linked Channels</div>
           <div className="kpi-value">{kpis.linkedChannels ?? 0}</div>
-        </div>
-        <div className="card">
+        </button>
+        <button type="button" className="card kpi-card" onClick={() => navigate('/users')}>
           <div className="kpi-label">Total / Active Users</div>
           <div className="kpi-value">
             {analytics.totalUsers ?? 0} / {analytics.activeUsers ?? 0}
           </div>
-        </div>
+        </button>
         <div className="card">
           <div className="kpi-label">Unique Views</div>
           <div className="kpi-value">{analytics.totalUniqueViews ?? 0}</div>
@@ -68,15 +97,15 @@ export default function OverviewPanel({
           <div className="kpi-label">Watch Completion</div>
           <div className="kpi-value">{analytics.completionRatePercent ?? 0}%</div>
         </div>
-        <div className="card">
+        <button type="button" className="card kpi-card" onClick={() => navigate('/ads')}>
           <div className="kpi-label">Active Ad Campaigns</div>
           <div className="kpi-value">{kpis.activeAds ?? 0}</div>
-        </div>
+        </button>
       </section>
 
       <div className="two-col">
         <section className="card">
-          <h3>Popular Movies (24h Unique Views)</h3>
+          <h3>Popular Movies</h3>
           {topMovies.length === 0 ? (
             <p className="muted-copy" style={{ marginTop: 12 }}>No movie view telemetry recorded yet.</p>
           ) : (
@@ -142,13 +171,16 @@ export default function OverviewPanel({
 
       <section className="card">
         <div className="topbar" style={{ marginBottom: 12 }}>
-          <h3>Backend &amp; Integration Health</h3>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn-primary" onClick={() => onNavigate('catalogue')}>
-              Manage Catalogue
+          <h3>Quick Actions &amp; System Health</h3>
+          <div className="action-row">
+            <button type="button" className="btn-primary small" onClick={() => navigate('/movies/new')}>
+              Publish Manual Movie
             </button>
-            <button type="button" className="btn-secondary" onClick={() => onNavigate('ingestion')}>
-              Telegram Assets
+            <button type="button" className="btn-secondary small" onClick={() => navigate('/ingestion')}>
+              Telegram Videos
+            </button>
+            <button type="button" className="btn-secondary small" onClick={() => navigate('/notifications')}>
+              Send Push Alert
             </button>
           </div>
         </div>
@@ -166,15 +198,15 @@ export default function OverviewPanel({
             </span>
           </li>
           <li>
-            <span>Telegram Bot &amp; Webhook</span>
+            <span>Telegram Bot Webhook</span>
             <span className={`pill ${integrations.telegramBotWebhook || integrations.telegramBotConfigured ? 'success' : 'warning'}`}>
-              {integrations.telegramBotWebhook || integrations.telegramBotConfigured ? 'Configured' : 'Pending'}
+              {integrations.telegramBotWebhook || integrations.telegramBotConfigured ? 'Configured' : 'Manual/Polling'}
             </span>
           </li>
           <li>
-            <span>TMDB Metadata Provider</span>
+            <span>TMDB Metadata (Optional)</span>
             <span className={`pill ${integrations.tmdbMetadata || integrations.tmdbConfigured ? 'success' : 'warning'}`}>
-              {integrations.tmdbMetadata || integrations.tmdbConfigured ? 'Configured' : 'Pending'}
+              {integrations.tmdbMetadata || integrations.tmdbConfigured ? 'Configured' : 'Manual Mode'}
             </span>
           </li>
         </ul>

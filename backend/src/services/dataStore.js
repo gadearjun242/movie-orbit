@@ -174,6 +174,14 @@ export function createMongoStore() {
       );
       return toPlain(doc);
     },
+    async deleteMovie(publicId) {
+      assertMongoReady();
+      const res = await Models.Movie.deleteOne({ publicId });
+      await Models.MovieAsset.updateMany({ movieId: publicId }, { $set: { movieId: '', matchStatus: 'UNMATCHED' } });
+      await Models.Favorite.deleteMany({ movieId: publicId });
+      await Models.UserMovieDelivery.deleteMany({ movieId: publicId });
+      return res.deletedCount > 0;
+    },
     async createOrFindMovieAsset(asset) {
       assertMongoReady();
       const existing = await Models.MovieAsset.findOne({
@@ -195,6 +203,11 @@ export function createMongoStore() {
       assertMongoReady();
       return toPlain(await Models.MovieAsset.findOneAndUpdate({ publicId }, { $set: patch }, { new: true }));
     },
+    async deleteMovieAsset(publicId) {
+      assertMongoReady();
+      const res = await Models.MovieAsset.deleteOne({ publicId });
+      return res.deletedCount > 0;
+    },
     async findAssetForMovie(movieId) {
       assertMongoReady();
       return toPlain(await Models.MovieAsset.findOne({ movieId }));
@@ -207,6 +220,10 @@ export function createMongoStore() {
       assertMongoReady();
       return (await Models.UserMovieDelivery.find(filter).sort({ updatedAt: -1 }).limit(200)).map(toPlain);
     },
+    async findDelivery(userId, movieId) {
+      assertMongoReady();
+      return toPlain(await Models.UserMovieDelivery.findOne({ userId, movieId }));
+    },
     async upsertDelivery({ userId, movieId, ...patch }) {
       assertMongoReady();
       const doc = await Models.UserMovieDelivery.findOneAndUpdate(
@@ -215,6 +232,14 @@ export function createMongoStore() {
         { upsert: true, new: true }
       );
       return toPlain(doc);
+    },
+    async retryFailedDeliveries() {
+      assertMongoReady();
+      const res = await Models.UserMovieDelivery.updateMany(
+        { state: 'FAILED' },
+        { $set: { state: 'QUEUED', lastError: '', nextAttemptAt: new Date() } }
+      );
+      return res.modifiedCount || 0;
     },
     async listFavorites(userId) {
       assertMongoReady();
@@ -299,6 +324,16 @@ export function createMongoStore() {
       assertMongoReady();
       return (await Models.User.find({}).sort({ createdAt: -1 }).limit(200)).map(toPlain);
     },
+    async updateUserStatus(publicId, accountStatus) {
+      assertMongoReady();
+      return toPlain(
+        await Models.User.findOneAndUpdate({ publicId }, { $set: { accountStatus } }, { new: true })
+      );
+    },
+    async listTelegramChannels() {
+      assertMongoReady();
+      return (await Models.TelegramChannel.find({})).map(toPlain);
+    },
     async listConnectedChannelUsers() {
       assertMongoReady();
       return (await Models.TelegramChannel.find({ status: 'CONNECTED' })).map(toPlain);
@@ -316,6 +351,11 @@ export function createMongoStore() {
         { upsert: true, new: true }
       );
       return toPlain(doc);
+    },
+    async deleteAdCampaign(publicId) {
+      assertMongoReady();
+      const res = await Models.AdCampaign.deleteOne({ publicId });
+      return res.deletedCount > 0;
     },
     async recordAdEventIdempotent(event) {
       assertMongoReady();
@@ -547,6 +587,19 @@ export function createMemoryStore() {
       state.movies.push(created);
       return { ...created };
     },
+    async deleteMovie(publicId) {
+      const before = state.movies.length;
+      state.movies = state.movies.filter((m) => m.publicId !== publicId);
+      state.assets.forEach((a) => {
+        if (a.movieId === publicId) {
+          a.movieId = '';
+          a.matchStatus = 'UNMATCHED';
+        }
+      });
+      state.favorites = state.favorites.filter((f) => f.movieId !== publicId);
+      state.deliveries = state.deliveries.filter((d) => d.movieId !== publicId);
+      return state.movies.length < before;
+    },
     async createOrFindMovieAsset(asset) {
       const existing = state.assets.find(
         (a) => a.sourceChatId === asset.sourceChatId && a.sourceMessageId === asset.sourceMessageId
@@ -565,6 +618,11 @@ export function createMemoryStore() {
       Object.assign(found, patch);
       return { ...found };
     },
+    async deleteMovieAsset(publicId) {
+      const before = state.assets.length;
+      state.assets = state.assets.filter((a) => a.publicId !== publicId);
+      return state.assets.length < before;
+    },
     async findAssetForMovie(movieId) {
       return state.assets.find((a) => a.movieId === movieId) || null;
     },
@@ -574,6 +632,9 @@ export function createMemoryStore() {
     async listAllDeliveries(filter = {}) {
       return state.deliveries.filter((d) => !filter.state || d.state === filter.state);
     },
+    async findDelivery(userId, movieId) {
+      return state.deliveries.find((d) => d.userId === userId && d.movieId === movieId) || null;
+    },
     async upsertDelivery({ userId, movieId, ...patch }) {
       let item = state.deliveries.find((d) => d.userId === userId && d.movieId === movieId);
       if (!item) {
@@ -582,6 +643,18 @@ export function createMemoryStore() {
       }
       Object.assign(item, patch, { updatedAt: new Date() });
       return { ...item };
+    },
+    async retryFailedDeliveries() {
+      let count = 0;
+      state.deliveries.forEach((d) => {
+        if (d.state === 'FAILED') {
+          d.state = 'QUEUED';
+          d.lastError = '';
+          d.nextAttemptAt = new Date();
+          count += 1;
+        }
+      });
+      return count;
     },
     async listFavorites(userId) {
       return state.favorites.filter((f) => f.userId === userId);
@@ -665,6 +738,15 @@ export function createMemoryStore() {
     async listUsers() {
       return [...state.users];
     },
+    async updateUserStatus(publicId, accountStatus) {
+      const user = state.users.find((u) => u.publicId === publicId);
+      if (!user) return null;
+      user.accountStatus = accountStatus;
+      return { ...user };
+    },
+    async listTelegramChannels() {
+      return [...state.tgChannels];
+    },
     async listConnectedChannelUsers() {
       return state.tgChannels.filter((c) => c.status === 'CONNECTED');
     },
@@ -681,6 +763,11 @@ export function createMemoryStore() {
       const created = { ...campaign, publicId, createdAt: new Date() };
       state.adCampaigns.push(created);
       return { ...created };
+    },
+    async deleteAdCampaign(publicId) {
+      const before = state.adCampaigns.length;
+      state.adCampaigns = state.adCampaigns.filter((c) => c.publicId !== publicId);
+      return state.adCampaigns.length < before;
     },
     async recordAdEventIdempotent(event) {
       if (state.adEvents.some((e) => e.idempotencyKey === event.idempotencyKey)) {

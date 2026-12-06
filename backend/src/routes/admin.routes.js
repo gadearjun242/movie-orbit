@@ -6,12 +6,21 @@ import { ApiError, validateBody } from '../middleware/errorHandler.js';
 import { hashPassword, isSafeHttpUrl, signAdminToken, verifyPassword } from '../security/tokens.js';
 import { buildDashboardAnalytics } from '../services/analyticsService.js';
 import { dispatchPushNotification } from '../services/fcmService.js';
+import { callTelegramBotApi, extractSourcePostMedia } from '../services/telegramBotService.js';
 import { fetchTmdbMovieById, searchTmdbMovies } from '../services/tmdbService.js';
 
 const AdminAuthSchema = z.object({
   email: z.string().email().max(120),
   password: z.string().min(8).max(128),
   displayName: z.string().min(2).max(80).optional()
+});
+
+const CastMemberSchema = z.object({
+  id: z.string().max(64).optional(),
+  name: z.string().min(1).max(120),
+  characterName: z.string().max(120).optional(),
+  role: z.string().max(60).optional(),
+  profileUrl: z.string().max(512).optional()
 });
 
 const MovieUpsertSchema = z.object({
@@ -27,14 +36,33 @@ const MovieUpsertSchema = z.object({
   language: z.string().max(40).optional(),
   ageRating: z.string().max(24).optional(),
   rating: z.number().min(0).max(5).optional(),
+  popularity: z.number().min(0).max(100000).optional(),
   posterUrl: z.string().max(512).optional(),
   backdropUrl: z.string().max(512).optional(),
   trailerUrl: z.string().max(512).optional(),
   director: z.string().max(120).optional(),
+  cast: z.array(CastMemberSchema).max(40).optional(),
   status: z.enum(['DRAFT', 'PUBLISHED', 'UNAVAILABLE', 'ARCHIVED']).optional(),
   isFeatured: z.boolean().optional(),
   adminApproved: z.boolean().optional(),
   assetId: z.string().max(64).optional()
+});
+
+const ManualAssetSchema = z.object({
+  sourceChatId: z.string().min(1).max(64).optional(),
+  sourceMessageId: z.number().int().min(1),
+  fileId: z.string().max(256).optional(),
+  fileUniqueId: z.string().max(256).optional(),
+  fileName: z.string().min(1).max(260),
+  mimeType: z.string().max(80).optional(),
+  fileSizeBytes: z.number().min(0).optional(),
+  durationSeconds: z.number().int().min(0).optional(),
+  qualityLabel: z.string().max(32).optional(),
+  movieId: z.string().max(64).optional()
+});
+
+const UserStatusSchema = z.object({
+  accountStatus: z.enum(['ACTIVE', 'SUSPENDED'])
 });
 
 const AdCampaignSchema = z.object({
@@ -165,6 +193,17 @@ export function createAdminRouter(env, store, authLimiter) {
     }
   });
 
+  router.get('/auth/me', requireAnyAdmin, (req, res) => {
+    return res.status(200).json({
+      admin: {
+        id: req.admin.publicId,
+        email: req.admin.email,
+        displayName: req.admin.displayName,
+        role: req.admin.role
+      }
+    });
+  });
+
   router.get('/overview', requireAnyAdmin, async (req, res, next) => {
     try {
       const [movies, assets, channels, campaigns, users, analyticsEvents, adEvents] = await Promise.all([
@@ -219,8 +258,16 @@ export function createAdminRouter(env, store, authLimiter) {
           return next(new ApiError(400, 'UNSAFE_URL', 'Media URLs must use public http or https hosts.'));
         }
       }
+      if (Array.isArray(moviePayload.cast)) {
+        for (const member of moviePayload.cast) {
+          if (member.profileUrl && !isSafeHttpUrl(member.profileUrl)) {
+            return next(new ApiError(400, 'UNSAFE_URL', 'Cast profile URLs must use public http or https hosts.'));
+          }
+        }
+      }
       const saved = await store.upsertMovie({
         ...moviePayload,
+        ratingSource: moviePayload.tmdbId ? 'TMDB' : 'ADMIN',
         adminApproved: moviePayload.adminApproved ?? true
       });
       if (assetId) {
@@ -235,6 +282,27 @@ export function createAdminRouter(env, store, authLimiter) {
         summary: `${saved.title} (${saved.status})`
       });
       return res.status(200).json({ movie: saved });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.delete('/movies/:movieId', requireEditor, async (req, res, next) => {
+    try {
+      const existing = await store.findMovieById(req.params.movieId);
+      if (!existing) {
+        return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not found.'));
+      }
+      await store.deleteMovie(req.params.movieId);
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'MOVIE_DELETED',
+        targetType: 'MOVIE',
+        targetId: req.params.movieId,
+        summary: `Deleted movie ${existing.title}`
+      });
+      return res.status(200).json({ deleted: true });
     } catch (err) {
       return next(err);
     }
@@ -280,10 +348,173 @@ export function createAdminRouter(env, store, authLimiter) {
     }
   });
 
+  router.post('/assets', requireEditor, validateBody(ManualAssetSchema), async (req, res, next) => {
+    try {
+      const body = req.validatedBody;
+      const sourceChatId = (body.sourceChatId || env.telegramSourceChannelId || '-100source').trim();
+      const asset = await store.createOrFindMovieAsset({
+        sourceChatId,
+        sourceMessageId: body.sourceMessageId,
+        fileId: body.fileId?.trim() || `tg_msg_${body.sourceMessageId}`,
+        fileUniqueId: body.fileUniqueId?.trim() || `uniq_${sourceChatId}_${body.sourceMessageId}`,
+        fileName: body.fileName.trim(),
+        mimeType: body.mimeType?.trim() || 'video/mp4',
+        fileSizeBytes: Number(body.fileSizeBytes || 0),
+        durationSeconds: Number(body.durationSeconds || 0),
+        qualityLabel: body.qualityLabel?.trim() || 'HD',
+        movieId: body.movieId?.trim() || '',
+        matchStatus: body.movieId?.trim() ? 'LINKED' : 'UNMATCHED'
+      });
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'ASSET_REGISTERED',
+        targetType: 'MOVIE_ASSET',
+        targetId: asset.publicId,
+        summary: `Registered ${asset.fileName} (Msg #${asset.sourceMessageId})`
+      });
+      return res.status(201).json({ asset });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/assets/sync', requireEditor, async (req, res, next) => {
+    try {
+      if (!env.telegramBotToken) {
+        return next(new ApiError(503, 'TELEGRAM_BOT_NOT_CONFIGURED', 'TELEGRAM_BOT_TOKEN is not configured on the backend.'));
+      }
+      let updates = [];
+      try {
+        updates = await callTelegramBotApi(
+          'getUpdates',
+          { limit: 100, timeout: 0, allowed_updates: ['channel_post', 'edited_channel_post'] },
+          env
+        );
+      } catch (err) {
+        if (String(err.message || '').toLowerCase().includes('webhook')) {
+          return res.status(200).json({
+            synced: 0,
+            webhookActive: true,
+            message: 'Telegram Bot webhook is active; new posts arrive automatically. Use Register Channel Video for earlier posts.'
+          });
+        }
+        throw err;
+      }
+
+      const imported = [];
+      for (const update of Array.isArray(updates) ? updates : []) {
+        const media = extractSourcePostMedia(update);
+        if (!media) continue;
+        if (env.telegramSourceChannelId && media.sourceChatId !== String(env.telegramSourceChannelId)) {
+          continue;
+        }
+        let suggestedTmdbId = null;
+        if (env.tmdbApiKey) {
+          try {
+            const cleanQuery = media.fileName.replace(/\.[^.]+$/, '').replace(/[._-]+/g, ' ').trim();
+            if (cleanQuery) {
+              const matches = await searchTmdbMovies(cleanQuery, env);
+              suggestedTmdbId = matches[0]?.tmdbId || null;
+            }
+          } catch {
+            // Optional suggestion only
+          }
+        }
+        const asset = await store.createOrFindMovieAsset({
+          ...media,
+          matchStatus: suggestedTmdbId ? 'SUGGESTED' : 'UNMATCHED',
+          suggestedTmdbId
+        });
+        imported.push(asset);
+      }
+
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'ASSETS_SYNCED',
+        targetType: 'MOVIE_ASSET',
+        summary: `Synced ${imported.length} video asset(s) from Telegram channel updates`
+      });
+
+      return res.status(200).json({
+        synced: imported.length,
+        webhookActive: false,
+        assets: imported
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.delete('/assets/:assetId', requireEditor, async (req, res, next) => {
+    try {
+      const deleted = await store.deleteMovieAsset(req.params.assetId);
+      if (!deleted) {
+        return next(new ApiError(404, 'ASSET_NOT_FOUND', 'Channel asset not found.'));
+      }
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'ASSET_DELETED',
+        targetType: 'MOVIE_ASSET',
+        targetId: req.params.assetId,
+        summary: `Deleted channel asset ${req.params.assetId}`
+      });
+      return res.status(200).json({ deleted: true });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   router.get('/deliveries', requireAnyAdmin, async (_req, res, next) => {
     try {
       const deliveries = await store.listAllDeliveries();
       return res.status(200).json({ deliveries });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/deliveries/retry-failed', requireEditor, async (req, res, next) => {
+    try {
+      const retried = await store.retryFailedDeliveries();
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'DELIVERIES_RETRY_FAILED',
+        targetType: 'DELIVERY',
+        summary: `Re-queued ${retried} failed delivery job(s)`
+      });
+      return res.status(200).json({ retried });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/deliveries/:userId/:movieId/retry', requireEditor, async (req, res, next) => {
+    try {
+      const { userId, movieId } = req.params;
+      const existing = await store.findDelivery(userId, movieId);
+      if (!existing) {
+        return next(new ApiError(404, 'DELIVERY_NOT_FOUND', 'Delivery record not found.'));
+      }
+      const delivery = await store.upsertDelivery({
+        userId,
+        movieId,
+        state: 'QUEUED',
+        lastError: '',
+        nextAttemptAt: new Date()
+      });
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'DELIVERY_RETRIED',
+        targetType: 'DELIVERY',
+        targetId: `${userId}:${movieId}`,
+        summary: `Re-queued delivery for ${movieId} -> ${userId}`
+      });
+      return res.status(200).json({ delivery });
     } catch (err) {
       return next(err);
     }
@@ -310,6 +541,14 @@ export function createAdminRouter(env, store, authLimiter) {
         });
         queued += 1;
       }
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'DELIVERY_QUEUED',
+        targetType: 'MOVIE',
+        targetId: movie.publicId,
+        summary: `Queued ${movie.title} for ${queued} connected channel(s)`
+      });
       return res.status(200).json({ queued });
     } catch (err) {
       return next(err);
@@ -343,6 +582,26 @@ export function createAdminRouter(env, store, authLimiter) {
         summary: `${campaign.title} (${campaign.placement})`
       });
       return res.status(200).json({ campaign });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.delete('/ads/:campaignId', requireEditor, async (req, res, next) => {
+    try {
+      const deleted = await store.deleteAdCampaign(req.params.campaignId);
+      if (!deleted) {
+        return next(new ApiError(404, 'AD_NOT_FOUND', 'Ad campaign not found.'));
+      }
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'AD_CAMPAIGN_DELETED',
+        targetType: 'AD_CAMPAIGN',
+        targetId: req.params.campaignId,
+        summary: `Deleted ad campaign ${req.params.campaignId}`
+      });
+      return res.status(200).json({ deleted: true });
     } catch (err) {
       return next(err);
     }
@@ -382,16 +641,124 @@ export function createAdminRouter(env, store, authLimiter) {
 
   router.get('/users', requireAnyAdmin, async (_req, res, next) => {
     try {
-      const users = await store.listUsers();
+      const [users, channels] = await Promise.all([
+        store.listUsers(),
+        store.listTelegramChannels()
+      ]);
+      const channelByUser = new Map(channels.map((ch) => [ch.userId, ch]));
       return res.status(200).json({
-        users: users.map((u) => ({
-          id: u.publicId,
-          displayName: u.displayName,
-          username: u.username,
-          accountStatus: u.accountStatus,
-          lastActiveAt: u.lastActiveAt
-        }))
+        users: users.map((u) => {
+          const ch = channelByUser.get(u.publicId);
+          return {
+            id: u.publicId,
+            displayName: u.displayName,
+            username: u.username,
+            avatarUrl: u.avatarUrl || '',
+            accountStatus: u.accountStatus,
+            channelStatus: ch?.status || 'NOT_CREATED',
+            channelTitle: ch?.channelTitle || '',
+            createdAt: u.createdAt,
+            lastActiveAt: u.lastActiveAt
+          };
+        })
       });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/users/:userId', requireAnyAdmin, async (req, res, next) => {
+    try {
+      const user = await store.findUserByPublicId(req.params.userId);
+      if (!user) {
+        return next(new ApiError(404, 'USER_NOT_FOUND', 'User not found.'));
+      }
+      const [channel, devices, favorites, progress, deliveries, preferences] = await Promise.all([
+        store.getTelegramChannel(user.publicId),
+        store.listUserDevices(user.publicId),
+        store.listFavorites(user.publicId),
+        store.listWatchProgress(user.publicId),
+        store.listUserDeliveries(user.publicId),
+        store.getPreferences(user.publicId)
+      ]);
+      return res.status(200).json({
+        user: {
+          id: user.publicId,
+          displayName: user.displayName,
+          username: user.username,
+          avatarUrl: user.avatarUrl || '',
+          accountStatus: user.accountStatus,
+          createdAt: user.createdAt,
+          lastActiveAt: user.lastActiveAt
+        },
+        channel: channel
+          ? {
+              status: channel.status,
+              channelTitle: channel.channelTitle,
+              botPermissionsVerified: Boolean(channel.botPermissionsVerified)
+            }
+          : { status: 'NOT_CREATED', channelTitle: 'MovieOrbit — My Movies', botPermissionsVerified: false },
+        stats: {
+          devicesCount: devices.length,
+          favoritesCount: favorites.length,
+          watchedCount: progress.length
+        },
+        preferences: {
+          favoriteGenres: preferences?.favoriteGenres || [],
+          preferredLanguages: preferences?.preferredLanguages || [],
+          appLanguage: preferences?.appLanguage || 'English'
+        },
+        deliveries
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.patch('/users/:userId/status', requireEditor, validateBody(UserStatusSchema), async (req, res, next) => {
+    try {
+      const updated = await store.updateUserStatus(req.params.userId, req.validatedBody.accountStatus);
+      if (!updated) {
+        return next(new ApiError(404, 'USER_NOT_FOUND', 'User not found.'));
+      }
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'USER_STATUS_UPDATED',
+        targetType: 'USER',
+        targetId: updated.publicId,
+        summary: `Set ${updated.displayName} status to ${updated.accountStatus}`
+      });
+      return res.status(200).json({
+        user: {
+          id: updated.publicId,
+          displayName: updated.displayName,
+          username: updated.username,
+          accountStatus: updated.accountStatus,
+          lastActiveAt: updated.lastActiveAt
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.delete('/users/:userId', requireEditor, async (req, res, next) => {
+    try {
+      const existing = await store.findUserByPublicId(req.params.userId);
+      if (!existing) {
+        return next(new ApiError(404, 'USER_NOT_FOUND', 'User not found.'));
+      }
+      await store.deleteUserAccount(req.params.userId);
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'USER_DELETED',
+        targetType: 'USER',
+        targetId: req.params.userId,
+        summary: `Deleted user ${existing.displayName}`
+      });
+      return res.status(200).json({ deleted: true });
     } catch (err) {
       return next(err);
     }

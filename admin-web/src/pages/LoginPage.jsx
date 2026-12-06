@@ -1,23 +1,27 @@
 import React, { useState } from 'react';
-import { adminApi, setAdminToken } from '../api/client.js';
+import { adminApi } from '../api/client.js';
+import { useAuth } from '../context/AuthContext.jsx';
 
-export default function AdminLoginPanel({ claimRequired, onAuthenticated }) {
+export default function LoginPage() {
+  const { authStatus, readiness, connectionError, login, claim } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const claimRequired = Boolean(authStatus?.claimRequired);
+
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
     setBusy(true);
     try {
-      const result = claimRequired
-        ? await adminApi.claimAdmin({ email, password, displayName: displayName || 'Principal Admin' })
-        : await adminApi.loginAdmin({ email, password });
-      setAdminToken(result.accessToken);
-      onAuthenticated(result.admin);
+      if (claimRequired) {
+        await claim({ email, password, displayName: displayName || 'Principal Admin' });
+      } else {
+        await login({ email, password });
+      }
     } catch (err) {
       setError(err.message || 'Authentication failed.');
     } finally {
@@ -28,19 +32,26 @@ export default function AdminLoginPanel({ claimRequired, onAuthenticated }) {
   return (
     <div className="auth-shell">
       <div className="card auth-card">
-        <div className="brand-lockup" style={{ marginBottom: 16 }}>
-          <div className="brand-badge">M</div>
-          <span>
-            Movie<span className="brand-accent">Orbit</span> Admin
+        <div className="topbar" style={{ marginBottom: 16 }}>
+          <div className="brand-lockup">
+            <div className="brand-badge">M</div>
+            <span>
+              Movie<span className="brand-accent">Orbit</span> Admin
+            </span>
+          </div>
+          <span className={`pill ${readiness?.status === 'ready' ? 'success' : 'warning'}`}>
+            {readiness?.status === 'ready' ? 'API Ready' : 'Connecting'}
           </span>
         </div>
+
         <h2>{claimRequired ? 'Claim Super Admin Account' : 'Administrator Sign In'}</h2>
         <p className="muted-copy" style={{ marginTop: 6, marginBottom: 18 }}>
           {claimRequired
-            ? 'No administrator exists in MongoDB yet. Create your initial Super Admin credentials.'
-            : 'Sign in with your administrator email and password. Sessions remain strictly in memory.'}
+            ? 'Create the initial Super Admin credentials in MongoDB to unlock MovieOrbit management.'
+            : `Sign in to manage movies, Telegram channel videos, users, and ads (${adminApi.apiRoot}).`}
         </p>
 
+        {connectionError && <div className="alert error">{connectionError}</div>}
         {error && <div className="alert error" role="alert">{error}</div>}
 
         <form onSubmit={handleSubmit} className="form-stack">
@@ -61,9 +72,10 @@ export default function AdminLoginPanel({ claimRequired, onAuthenticated }) {
             <input
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@movieorbit.local"
+              placeholder="admin@movieorbit.app"
             />
           </label>
           <label className="field">
@@ -71,6 +83,7 @@ export default function AdminLoginPanel({ claimRequired, onAuthenticated }) {
             <input
               type="password"
               required
+              autoComplete={claimRequired ? 'new-password' : 'current-password'}
               minLength={8}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
