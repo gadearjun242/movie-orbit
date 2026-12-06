@@ -4,7 +4,6 @@ import AdminLayout from './components/AdminLayout.jsx';
 import { AuthProvider, ProtectedRoute, PublicOnlyRoute } from './context/AuthContext.jsx';
 import AdsPage from './pages/AdsPage.jsx';
 import AuditLogsPage from './pages/AuditLogsPage.jsx';
-import DeliveriesPage from './pages/DeliveriesPage.jsx';
 import IngestionPage from './pages/IngestionPage.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import MovieEditorPage from './pages/MovieEditorPage.jsx';
@@ -41,7 +40,7 @@ export default function App() {
             <Route path="/movies/new" element={<MovieEditorPage />} />
             <Route path="/movies/:movieId" element={<MovieEditorPage />} />
             <Route path="/ingestion" element={<IngestionPage />} />
-            <Route path="/deliveries" element={<DeliveriesPage />} />
+            <Route path="/deliveries" element={<Navigate to="/movies" replace />} />
             <Route path="/ads" element={<AdsPage />} />
             <Route path="/notifications" element={<NotificationsPage />} />
             <Route path="/users" element={<UsersPage />} />

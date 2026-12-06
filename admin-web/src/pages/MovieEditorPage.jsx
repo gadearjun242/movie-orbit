@@ -183,7 +183,7 @@ export default function MovieEditorPage() {
     showToast(`Filled metadata from TMDB "${r.title}". Review and save below.`);
   }
 
-  async function saveMoviePayload(queueAfter = false) {
+  async function saveMoviePayload() {
     if (!form.title.trim()) {
       showToast('Movie title is required.', 'error');
       return;
@@ -227,12 +227,7 @@ export default function MovieEditorPage() {
 
       const res = await adminApi.saveMovie(payload);
       const savedMovie = res.movie;
-      if (queueAfter && savedMovie?.publicId && form.assetId) {
-        const delRes = await adminApi.queueMovieDelivery(savedMovie.publicId);
-        showToast(`Saved "${savedMovie.title}" and queued ${delRes.queued} channel deliveries.`);
-      } else {
-        showToast(`Saved "${savedMovie?.title || form.title}" (${form.status}).`);
-      }
+      showToast(`Saved "${savedMovie?.title || form.title}" (${form.status}).`);
       refreshBadges();
       navigate('/movies');
     } catch (err) {
@@ -600,16 +595,6 @@ export default function MovieEditorPage() {
             <button type="submit" className="btn-primary" disabled={busy}>
               {busy ? 'Saving...' : isEditing ? 'Update Movie' : 'Save Movie'}
             </button>
-            {form.assetId && (
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={busy}
-                onClick={() => saveMoviePayload(true)}
-              >
-                Save &amp; Queue User Deliveries
-              </button>
-            )}
             {isEditing && (
               <button
                 type="button"

@@ -74,19 +74,6 @@ export default function MoviesListPage() {
     }
   }
 
-  async function handleQueueDelivery(movie) {
-    setBusyId(movie.publicId);
-    try {
-      const res = await adminApi.queueMovieDelivery(movie.publicId);
-      showToast(`Queued ${res.queued} channel deliveries for ${movie.title}.`);
-      await loadCatalogue();
-    } catch (err) {
-      showToast(err.message || 'Could not queue delivery.', 'error');
-    } finally {
-      setBusyId('');
-    }
-  }
-
   async function confirmDeleteMovie() {
     if (!deleteTarget) return;
     setBusyId(deleteTarget.publicId);
@@ -206,16 +193,6 @@ export default function MoviesListPage() {
                   >
                     {m.status === 'PUBLISHED' ? 'Move to Draft' : 'Publish Now'}
                   </button>
-                  {linkedAsset && (
-                    <button
-                      type="button"
-                      className="btn-secondary small"
-                      disabled={busy}
-                      onClick={() => handleQueueDelivery(m)}
-                    >
-                      Queue Delivery
-                    </button>
-                  )}
                   <button
                     type="button"
                     className="btn-danger small"

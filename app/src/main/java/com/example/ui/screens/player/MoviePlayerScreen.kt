@@ -149,10 +149,7 @@ fun MoviePlayerScreen(
   var viewLogged by remember(movie?.id) { mutableStateOf(false) }
   var errorMessage by remember(movie?.id) { mutableStateOf<String?>(null) }
 
-  val isWatchable = movie != null && (
-    movie.availability == MovieAvailability.AVAILABLE_IN_CHANNEL ||
-      playbackSource?.isOfflineFile == true
-    )
+  val isWatchable = movie != null
   var playerMode by remember(movie?.id) {
     mutableStateOf(
       if (movie == null) PlayerPreviewMode.UNAVAILABLE else PlayerPreviewMode.BUFFERING
@@ -168,10 +165,6 @@ fun MoviePlayerScreen(
     currentPositionMs = savedMs
     val loadedAd = loadAdSessionState(movie.id, sessionId)
     adState = loadedAd
-
-    if (movie.availability != MovieAvailability.AVAILABLE_IN_CHANNEL && !src.isOfflineFile) {
-      playerMode = PlayerPreviewMode.UNAVAILABLE
-    }
   }
 
   val playerPair = remember(playbackSource?.authHeaderValue) {

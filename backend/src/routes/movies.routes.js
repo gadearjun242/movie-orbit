@@ -6,11 +6,9 @@ import { callTelegramBotApi, getTelegramBotFileUrl } from '../services/telegramB
 
 function mapMovieForClient(movie, favSet, deliveryMap) {
   const delivery = deliveryMap.get(movie.publicId);
-  let availability = 'CATALOGUE_ONLY';
-  if (movie.status === 'UNAVAILABLE') {
+  let availability = 'AVAILABLE_IN_CHANNEL';
+  if (movie.status === 'UNAVAILABLE' || movie.status === 'DRAFT') {
     availability = 'UNAVAILABLE';
-  } else if (delivery?.state === 'DELIVERED') {
-    availability = 'AVAILABLE_IN_CHANNEL';
   } else if (delivery?.state === 'QUEUED' || delivery?.state === 'DELIVERING') {
     availability = 'DELIVERY_PENDING';
   }
@@ -215,19 +213,39 @@ export function createMoviesRouter(env, store) {
         return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not available for streaming.'));
       }
 
+      const asset = await store.findAssetForMovie(movie.publicId);
       const deliveries = await store.listUserDeliveries(req.user.publicId);
-      const userDelivery = deliveries.find((d) => d.movieId === movie.publicId && d.state === 'DELIVERED');
-      if (!userDelivery) {
-        return next(
-          new ApiError(
-            403,
-            'CHANNEL_DELIVERY_REQUIRED',
-            'Movie must be delivered to your connected personal MovieOrbit channel before streaming.'
-          )
-        );
+      let userDelivery = deliveries.find((d) => d.movieId === movie.publicId && d.state === 'DELIVERED');
+
+      if (!userDelivery && env.telegramBotToken && asset?.sourceChatId && asset?.sourceMessageId) {
+        const channel = await store.getTelegramChannel(req.user.publicId);
+        if (channel?.status === 'CONNECTED' && channel.telegramChannelId) {
+          try {
+            const copied = await callTelegramBotApi(
+              'copyMessage',
+              {
+                chat_id: channel.telegramChannelId,
+                from_chat_id: asset.sourceChatId,
+                message_id: asset.sourceMessageId,
+                caption: `${movie.title} (${movie.releaseYear || 2025})`
+              },
+              env
+            );
+            userDelivery = await store.upsertDelivery({
+              userId: req.user.publicId,
+              movieId: movie.publicId,
+              assetId: asset.publicId,
+              telegramChannelId: channel.telegramChannelId,
+              state: 'DELIVERED',
+              deliveredMessageId: copied?.message_id || null,
+              lastError: ''
+            });
+          } catch {
+            // Keep non-blocking stream fallback if copyMessage fails
+          }
+        }
       }
 
-      const asset = await store.findAssetForMovie(movie.publicId);
       if (!asset || !asset.fileId) {
         return next(new ApiError(404, 'ASSET_NOT_FOUND', 'No Telegram media asset linked to this movie.'));
       }

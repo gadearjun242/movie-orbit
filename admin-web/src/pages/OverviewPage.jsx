@@ -79,7 +79,7 @@ export default function OverviewPage() {
           <div className="kpi-label">Unmatched Assets</div>
           <div className="kpi-value">{kpis.unmatchedAssets ?? 0}</div>
         </button>
-        <button type="button" className="card kpi-card" onClick={() => navigate('/deliveries')}>
+        <button type="button" className="card kpi-card" onClick={() => navigate('/users')}>
           <div className="kpi-label">Linked Channels</div>
           <div className="kpi-value">{kpis.linkedChannels ?? 0}</div>
         </button>

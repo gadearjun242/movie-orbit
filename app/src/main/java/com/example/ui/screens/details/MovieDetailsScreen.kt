@@ -118,8 +118,7 @@ fun MovieDetailsScreen(
   }
 
   var expandedOverview by remember { mutableStateOf(false) }
-  var reminded by remember { mutableStateOf(false) }
-  val isPlayable = movie.availability == MovieAvailability.AVAILABLE_IN_CHANNEL
+  val isPlayable = true
 
   Column(
     modifier = Modifier
@@ -216,13 +215,13 @@ fun MovieDetailsScreen(
             Box(
               modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .background(if (isPlayable) MoSurfaceSecondary else MoWarning.copy(alpha = 0.16f))
+                .background(MoSurfaceSecondary)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
               Text(
-                text = if (isPlayable) movie.ageRating else "Catalogue only",
+                text = movie.ageRating.ifBlank { "PG-13" },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (isPlayable) MoTextPrimary else MoWarning,
+                color = MoTextPrimary,
               )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -266,89 +265,51 @@ fun MovieDetailsScreen(
 
       Spacer(modifier = Modifier.height(18.dp))
 
-      if (!isPlayable) {
-        // Screen 31 — Movie Unavailable / Catalogue-only card
-        Surface(
-          shape = RoundedCornerShape(18.dp),
-          color = MoSurfaceRaised,
-          border = BorderStroke(1.dp, MoWarning.copy(alpha = 0.35f)),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-          ) {
-            Icon(Icons.Filled.Schedule, contentDescription = null, tint = MoWarning, modifier = Modifier.size(20.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text("Not available right now", style = MaterialTheme.typography.titleMedium, color = MoTextPrimary)
-              Text(
-                text = "This title is in movie discovery, but the video has not been delivered to your personal MovieOrbit channel yet.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MoTextSecondary,
-              )
-            }
-          }
+      MovieOrbitPrimaryButton(
+        text = if (downloadRecord?.status == DownloadStatus.COMPLETED) "Play offline" else "Play movie",
+        onClick = { onPlayClick(movie.id) },
+        leadingIcon = {
+          Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MoBackground, modifier = Modifier.size(20.dp))
+        },
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("play_movie_button"),
+      )
+      Spacer(modifier = Modifier.height(10.dp))
+      when (downloadRecord?.status) {
+        DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+          MovieOrbitSecondaryButton(
+            text = "Downloading ${downloadRecord.progressPercent}% · Tap to cancel",
+            onClick = { onCancelDownloadClick(movie.id) },
+            leadingIcon = {
+              Icon(Icons.Filled.Download, contentDescription = null, tint = MoOrangePrimary, modifier = Modifier.size(18.dp))
+            },
+            modifier = Modifier.fillMaxWidth(),
+          )
         }
-        Spacer(modifier = Modifier.height(14.dp))
-        MovieOrbitPrimaryButton(
-          text = if (reminded) "Reminder saved" else "Remind me when available",
-          onClick = {
-            reminded = true
-            onRemindMeClick(movie.id)
-          },
-          leadingIcon = {
-            Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = MoBackground, modifier = Modifier.size(18.dp))
-          },
-          modifier = Modifier.fillMaxWidth(),
-        )
-      } else {
-        MovieOrbitPrimaryButton(
-          text = if (downloadRecord?.status == DownloadStatus.COMPLETED) "Play offline" else "Play movie",
-          onClick = { onPlayClick(movie.id) },
-          leadingIcon = {
-            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MoBackground, modifier = Modifier.size(20.dp))
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("play_movie_button"),
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        when (downloadRecord?.status) {
-          DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
-            MovieOrbitSecondaryButton(
-              text = "Downloading ${downloadRecord.progressPercent}% · Tap to cancel",
-              onClick = { onCancelDownloadClick(movie.id) },
-              leadingIcon = {
-                Icon(Icons.Filled.Download, contentDescription = null, tint = MoOrangePrimary, modifier = Modifier.size(18.dp))
-              },
-              modifier = Modifier.fillMaxWidth(),
-            )
-          }
-          DownloadStatus.COMPLETED -> {
-            MovieOrbitSecondaryButton(
-              text = "Downloaded offline · Remove",
-              onClick = { onCancelDownloadClick(movie.id) },
-              leadingIcon = {
-                Icon(Icons.Filled.Download, contentDescription = null, tint = MoOrangePrimary, modifier = Modifier.size(18.dp))
-              },
-              modifier = Modifier.fillMaxWidth(),
-            )
-          }
-          else -> {
-            MovieOrbitSecondaryButton(
-              text = if (downloadRecord?.status == DownloadStatus.FAILED || downloadRecord?.status == DownloadStatus.PAUSED) {
-                "Resume download"
-              } else {
-                "Download for offline"
-              },
-              onClick = { onDownloadClick(movie.id) },
-              leadingIcon = {
-                Icon(Icons.Filled.Download, contentDescription = null, tint = MoTextPrimary, modifier = Modifier.size(18.dp))
-              },
-              modifier = Modifier.fillMaxWidth(),
-            )
-          }
+        DownloadStatus.COMPLETED -> {
+          MovieOrbitSecondaryButton(
+            text = "Downloaded offline · Remove",
+            onClick = { onCancelDownloadClick(movie.id) },
+            leadingIcon = {
+              Icon(Icons.Filled.Download, contentDescription = null, tint = MoOrangePrimary, modifier = Modifier.size(18.dp))
+            },
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+        else -> {
+          MovieOrbitSecondaryButton(
+            text = if (downloadRecord?.status == DownloadStatus.FAILED || downloadRecord?.status == DownloadStatus.PAUSED) {
+              "Resume download"
+            } else {
+              "Download for offline"
+            },
+            onClick = { onDownloadClick(movie.id) },
+            leadingIcon = {
+              Icon(Icons.Filled.Download, contentDescription = null, tint = MoTextPrimary, modifier = Modifier.size(18.dp))
+            },
+            modifier = Modifier.fillMaxWidth(),
+          )
         }
       }
 
