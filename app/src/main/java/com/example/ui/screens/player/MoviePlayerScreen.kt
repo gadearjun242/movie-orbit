@@ -98,6 +98,7 @@ import androidx.media3.ui.PlayerView
 import com.example.ads.AdBreakDecision
 import com.example.ads.AdPlaybackScheduler
 import com.example.ads.AdSessionState
+import com.example.ads.UnityAdsManager
 import com.example.data.MovieOrbitRepository
 import com.example.model.Movie
 import com.example.model.PlayerPreviewMode
@@ -177,6 +178,7 @@ fun MoviePlayerScreen(
   var activeAdBreak by remember { mutableStateOf<AdBreakDecision?>(null) }
   var adRemainingSec by remember { mutableIntStateOf(0) }
   var adElapsedSec by remember { mutableIntStateOf(0) }
+  var shownUnityPreRoll by remember(movie?.id) { mutableStateOf(false) }
 
   // Landscape, Fullscreen, and Screen Lock state
   var isLandscape by remember { mutableStateOf(false) }
@@ -438,6 +440,12 @@ fun MoviePlayerScreen(
       adPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(preDecision.campaign.mediaUrl)))
       adPlayer.prepare()
       adPlayer.play()
+    } else if (!shownUnityPreRoll && UnityAdsManager.showInterstitialIfReady(activity) {
+        exoPlayer.playWhenReady = true
+      }
+    ) {
+      shownUnityPreRoll = true
+      exoPlayer.pause()
     } else {
       exoPlayer.playWhenReady = true
     }

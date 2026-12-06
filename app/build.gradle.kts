@@ -152,6 +152,7 @@ dependencies {
   implementation(libs.retrofit)
   implementation(libs.tdlib.core)
   implementation(libs.tdlib.ktx)
+  implementation(libs.unity.ads)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

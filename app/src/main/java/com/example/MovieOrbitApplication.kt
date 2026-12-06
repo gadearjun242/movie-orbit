@@ -6,6 +6,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.ads.UnityAdsManager
 import com.example.security.DeviceCryptoVault
 import okhttp3.OkHttpClient
 import java.io.File
@@ -21,6 +22,7 @@ class MovieOrbitApplication : Application(), ImageLoaderFactory {
   override fun onCreate() {
     super.onCreate()
     cryptoVault = DeviceCryptoVault(applicationContext)
+    UnityAdsManager.initializeIfConfigured(applicationContext)
   }
 
   override fun newImageLoader(): ImageLoader {

@@ -47,6 +47,17 @@ export function logInfo(message, meta = {}) {
   );
 }
 
+export function logWarn(message, meta = {}) {
+  console.warn(
+    JSON.stringify({
+      level: 'warn',
+      ts: new Date().toISOString(),
+      message,
+      ...redactSensitive(meta)
+    })
+  );
+}
+
 export function logError(message, meta = {}) {
   console.error(
     JSON.stringify({

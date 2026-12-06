@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ads.UnityAdsManager
 import com.example.model.BackendConnectionConfig
 import com.example.model.Movie
 import com.example.model.MovieAvailability
@@ -63,12 +65,12 @@ import com.example.model.MovieSortOption
 import com.example.network.AdCampaignDto
 import com.example.ui.components.FilterSortBottomSheet
 import com.example.ui.components.HomeLoadingSkeleton
-import com.example.ui.components.MovieOrbitAdBannerCard
 import com.example.ui.components.MovieOrbitBrandTopBar
 import com.example.ui.components.MovieOrbitEmptyState
 import com.example.ui.components.MovieOrbitErrorState
 import com.example.ui.components.MovieOrbitFilterChip
 import com.example.ui.components.MovieOrbitPrimaryButton
+import com.example.ui.components.MovieOrbitSmartBannerSlot
 import com.example.ui.components.MoviePosterCard
 import com.example.ui.components.OrbitPosterArtwork
 import com.example.ui.theme.MoBackground
@@ -93,6 +95,8 @@ fun HomeScreen(
   isRefreshing: Boolean = false,
   isOffline: Boolean,
   backendStatus: BackendConnectionConfig,
+  activeDownloadsCount: Int = 0,
+  onDownloadsClick: () -> Unit = {},
   onRefresh: () -> Unit = {},
   onSearchClick: () -> Unit,
   onMovieClick: (String) -> Unit,
@@ -114,6 +118,7 @@ fun HomeScreen(
     movies.sortedByDescending { it.releaseYear }
   }
   var featuredIndex by remember { mutableIntStateOf(0) }
+  val unityAdsInitialized by UnityAdsManager.isInitialized.collectAsState()
 
   LaunchedEffect(featuredMovies.size) {
     if (featuredMovies.size <= 1) return@LaunchedEffect
@@ -128,7 +133,11 @@ fun HomeScreen(
       .fillMaxSize()
       .background(MoBackground),
   ) {
-    MovieOrbitBrandTopBar(onSearchClick = onSearchClick)
+    MovieOrbitBrandTopBar(
+      onSearchClick = onSearchClick,
+      onDownloadsClick = onDownloadsClick,
+      activeDownloadsCount = activeDownloadsCount,
+    )
 
     PullToRefreshBox(
       isRefreshing = isRefreshing,
@@ -208,10 +217,10 @@ fun HomeScreen(
             }
           }
 
-          item {
-            if (bannerAd != null) {
+          if (bannerAd != null || unityAdsInitialized) {
+            item {
               Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                MovieOrbitAdBannerCard(
+                MovieOrbitSmartBannerSlot(
                   campaign = bannerAd,
                   onImpression = onAdImpression,
                   onClickAd = onAdClick,

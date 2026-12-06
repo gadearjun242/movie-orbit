@@ -47,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,15 +66,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.ads.UnityAdsManager
 import com.example.model.CastMember
 import com.example.model.DownloadRecord
 import com.example.model.DownloadStatus
 import com.example.model.Movie
 import com.example.network.AdCampaignDto
-import com.example.ui.components.MovieOrbitAdBannerCard
 import com.example.ui.components.MovieOrbitEmptyState
 import com.example.ui.components.MovieOrbitPrimaryButton
 import com.example.ui.components.MovieOrbitSecondaryButton
+import com.example.ui.components.MovieOrbitSmartBannerSlot
 import com.example.ui.components.MoviePosterCard
 import com.example.ui.components.OrbitPosterArtwork
 import com.example.ui.components.SubScreenTopBar
@@ -130,6 +132,7 @@ fun MovieDetailsScreen(
   }
 
   var expandedOverview by remember(movie.id) { mutableStateOf(false) }
+  val unityAdsInitialized by UnityAdsManager.isInitialized.collectAsState()
 
   Column(
     modifier = Modifier
@@ -580,9 +583,9 @@ fun MovieDetailsScreen(
         }
       }
 
-      if (bannerAd != null) {
+      if (bannerAd != null || unityAdsInitialized) {
         Spacer(modifier = Modifier.height(18.dp))
-        MovieOrbitAdBannerCard(
+        MovieOrbitSmartBannerSlot(
           campaign = bannerAd,
           movieId = movie.id,
           onImpression = onAdImpression,

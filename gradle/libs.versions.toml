@@ -43,6 +43,7 @@ googleid = "1.1.1"
 media3 = "1.5.1"
 workRuntimeKtx = "2.10.0"
 tdlibAndroid = "0.1.4"
+unityAds = "4.22.0"
 
 
 [libraries]
@@ -104,6 +105,7 @@ androidx-media3-session = { group = "androidx.media3", name = "media3-session", 
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtx" }
 tdlib-core = { group = "io.github.tdlib-android", name = "core", version.ref = "tdlibAndroid" }
 tdlib-ktx = { group = "io.github.tdlib-android", name = "ktx", version.ref = "tdlibAndroid" }
+unity-ads = { group = "com.unity3d.ads", name = "unity-ads", version.ref = "unityAds" }
 
 
 [plugins]

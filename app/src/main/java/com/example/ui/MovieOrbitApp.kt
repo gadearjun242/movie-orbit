@@ -416,6 +416,12 @@ fun MovieOrbitApp(
 
         composable(MovieOrbitRoutes.HOME) {
           val homeBanner = activeAds.firstOrNull { it.placement == "BANNER_HOME" }
+          val activeDlCount = remember(downloads) {
+            downloads.count {
+              it.status == com.example.model.DownloadStatus.DOWNLOADING ||
+                it.status == com.example.model.DownloadStatus.QUEUED
+            }
+          }
           HomeScreen(
             movies = movies,
             recommendedMovies = recommendedMovies,
@@ -426,6 +432,8 @@ fun MovieOrbitApp(
             isRefreshing = isRefreshing,
             isOffline = isOffline,
             backendStatus = backendStatus,
+            activeDownloadsCount = activeDlCount,
+            onDownloadsClick = { navController.navigate(MovieOrbitRoutes.DOWNLOADS) },
             onRefresh = { viewModel.refreshLibrary(showFeedback = true) },
             onSearchClick = { navigateTopTab(BottomNavTab.SEARCH) },
             onMovieClick = { id -> navController.navigate(MovieOrbitRoutes.movieDetails(id)) },

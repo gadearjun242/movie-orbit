@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
@@ -140,6 +141,8 @@ fun MovieOrbitBrandTopBar(
   onSearchClick: () -> Unit,
   modifier: Modifier = Modifier,
   searchHighlighted: Boolean = false,
+  onDownloadsClick: (() -> Unit)? = null,
+  activeDownloadsCount: Int = 0,
 ) {
   Row(
     modifier = modifier
@@ -150,23 +153,64 @@ fun MovieOrbitBrandTopBar(
     verticalAlignment = Alignment.CenterVertically,
   ) {
     MovieOrbitWordmark()
-    Surface(
-      onClick = onSearchClick,
-      shape = CircleShape,
-      color = MoSurfaceRaised,
-      border = BorderStroke(1.dp, if (searchHighlighted) MoOrangePrimary else MoBorderSubtle),
-      modifier = Modifier
-        .size(44.dp)
-        .minimumInteractiveComponentSize()
-        .testTag("top_bar_search_button"),
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          imageVector = Icons.Filled.Search,
-          contentDescription = "Search movies",
-          tint = if (searchHighlighted) MoOrangePrimary else MoTextPrimary,
-          modifier = Modifier.size(20.dp),
-        )
+      if (onDownloadsClick != null) {
+        Surface(
+          onClick = onDownloadsClick,
+          shape = CircleShape,
+          color = MoSurfaceRaised,
+          border = BorderStroke(
+            width = 1.dp,
+            color = if (activeDownloadsCount > 0) MoOrangePrimary else MoBorderSubtle,
+          ),
+          modifier = Modifier
+            .size(44.dp)
+            .minimumInteractiveComponentSize()
+            .testTag("top_bar_downloads_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Filled.Download,
+              contentDescription = "Open downloads",
+              tint = if (activeDownloadsCount > 0) MoOrangePrimary else MoTextPrimary,
+              modifier = Modifier.size(20.dp),
+            )
+            if (activeDownloadsCount > 0) {
+              Box(
+                modifier = Modifier
+                  .align(Alignment.TopEnd)
+                  .padding(top = 7.dp, end = 7.dp)
+                  .size(9.dp)
+                  .clip(CircleShape)
+                  .background(MoOrangePrimary)
+                  .border(1.5.dp, MoSurfaceRaised, CircleShape),
+              )
+            }
+          }
+        }
+      }
+
+      Surface(
+        onClick = onSearchClick,
+        shape = CircleShape,
+        color = MoSurfaceRaised,
+        border = BorderStroke(1.dp, if (searchHighlighted) MoOrangePrimary else MoBorderSubtle),
+        modifier = Modifier
+          .size(44.dp)
+          .minimumInteractiveComponentSize()
+          .testTag("top_bar_search_button"),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Filled.Search,
+            contentDescription = "Search movies",
+            tint = if (searchHighlighted) MoOrangePrimary else MoTextPrimary,
+            modifier = Modifier.size(20.dp),
+          )
+        }
       }
     }
   }
