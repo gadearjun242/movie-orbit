@@ -146,6 +146,20 @@ export function createTelegramRouter(env, store) {
       }
 
       const update = req.body || {};
+
+console.log('[TELEGRAM UPDATE RECEIVED]', {
+  updateId: update.update_id,
+  hasMessage: Boolean(update.message),
+  hasChannelPost: Boolean(update.channel_post),
+  hasEditedChannelPost: Boolean(update.edited_channel_post),
+  chatId: update.channel_post?.chat?.id ||
+         update.edited_channel_post?.chat?.id ||
+         update.message?.chat?.id || null,
+  chatType: update.channel_post?.chat?.type ||
+            update.edited_channel_post?.chat?.type ||
+            update.message?.chat?.type || null
+});
+
       const messageText = update?.message?.text || '';
       if (typeof messageText === 'string' && messageText.startsWith('/start ')) {
         const arg = messageText.slice(7).trim();
