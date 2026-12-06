@@ -69,7 +69,7 @@ gradle :app:assembleDebug
 gradle :app:testDebugUnitTest --tests "com.example.AdPlaybackSchedulerTest" --tests "com.example.NetworkAndDeepLinkTest" --tests "com.example.PhaseTwoStateTest" --tests "com.example.SecurityBuildConfigTest" --tests "com.example.ExampleUnitTest"
 ```
 
-3. Inside the Android app **Settings -> Backend server**, configure your reachable API URL (defaults to `http://10.0.2.2:3000/api/v1` for the Android Emulator).
+3. Inside the Android app **Settings -> Server connection**, configure your reachable API URL (defaults to `https://movie-orbit-seven.vercel.app/api/v1`).
 
 ## Environment Variables (`backend/.env.example`)
 

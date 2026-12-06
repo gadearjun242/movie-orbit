@@ -43,6 +43,7 @@ import com.example.telegram.TdlibClientHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -76,8 +77,8 @@ class MovieOrbitRepository(
   val networkClient = MovieOrbitNetworkClient(cryptoVault)
 
   private val healthClient = OkHttpClient.Builder()
-    .connectTimeout(4, TimeUnit.SECONDS)
-    .readTimeout(6, TimeUnit.SECONDS)
+    .connectTimeout(8, TimeUnit.SECONDS)
+    .readTimeout(12, TimeUnit.SECONDS)
     .build()
 
   val movies: StateFlow<List<Movie>> = combine(
@@ -168,39 +169,49 @@ class MovieOrbitRepository(
   }
 
   suspend fun checkBackendCapabilities(baseUrl: String): BackendConnectionConfig {
-    val cleanBase = baseUrl.trimEnd('/')
+    val cleanBase = baseUrl.trim().trimEnd('/')
     val rootBase = cleanBase.removeSuffix("/api/v1")
     return withContext(Dispatchers.IO) {
-      try {
-        val request = Request.Builder()
-          .url("$rootBase/api/v1/system/capabilities")
-          .get()
-          .build()
-        healthClient.newCall(request).execute().use { response ->
-          if (!response.isSuccessful) {
-            val failed = BackendConnectionConfig(apiBaseUrl = cleanBase, isBackendReachable = false)
-            _backendStatus.value = failed
-            return@withContext failed
+      repeat(2) { attempt ->
+        try {
+          val request = Request.Builder()
+            .url("$rootBase/api/v1/system/capabilities")
+            .get()
+            .build()
+          healthClient.newCall(request).execute().use { response ->
+            if (response.isSuccessful) {
+              val body = response.body?.string().orEmpty()
+              val json = JSONObject(body)
+              val integrations = json.optJSONObject("integrations")
+              val mtprotoOk = integrations?.optBoolean("telegramMtprotoConfigured", false) ?: false
+              val botOk = integrations?.optBoolean("telegramBotConfigured", false) ?: false
+              val updated = BackendConnectionConfig(
+                apiBaseUrl = cleanBase,
+                isBackendReachable = true,
+                isMongoConfigured = integrations?.optBoolean("mongoConfigured", false) ?: false,
+                isTelegramConfigured = mtprotoOk || botOk,
+              )
+              _backendStatus.value = updated
+              return@withContext updated
+            }
+            if (response.code != 503 || attempt == 1) {
+              val failed = BackendConnectionConfig(apiBaseUrl = cleanBase, isBackendReachable = false)
+              _backendStatus.value = failed
+              return@withContext failed
+            }
           }
-          val body = response.body?.string().orEmpty()
-          val json = JSONObject(body)
-          val integrations = json.optJSONObject("integrations")
-          val updated = BackendConnectionConfig(
-            apiBaseUrl = cleanBase,
-            isBackendReachable = true,
-            isMongoConfigured = integrations?.optBoolean("mongoConfigured", false) ?: false,
-            isTelegramConfigured =
-              (integrations?.optBoolean("telegramMtprotoConfigured", false) ?: false) &&
-                (integrations?.optBoolean("telegramBotConfigured", false) ?: false),
-          )
-          _backendStatus.value = updated
-          updated
+        } catch (_: Exception) {
+          if (attempt == 1) {
+            val offline = BackendConnectionConfig(apiBaseUrl = cleanBase, isBackendReachable = false)
+            _backendStatus.value = offline
+            return@withContext offline
+          }
         }
-      } catch (_: Exception) {
-        val offline = BackendConnectionConfig(apiBaseUrl = cleanBase, isBackendReachable = false)
-        _backendStatus.value = offline
-        offline
+        delay(500L)
       }
+      val offline = BackendConnectionConfig(apiBaseUrl = cleanBase, isBackendReachable = false)
+      _backendStatus.value = offline
+      offline
     }
   }
 

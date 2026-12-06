@@ -1,5 +1,6 @@
 import cookieParser from 'cookie-parser';
 import express from 'express';
+import { connectMongo } from './db/mongo.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requestLoggerMiddleware } from './middleware/requestLogger.js';
 import { buildSecurityMiddleware } from './middleware/security.js';
@@ -18,6 +19,18 @@ export function createApp(env, options = {}) {
   app.use(corsMiddleware);
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
+
+  if (!options.store && env.mongoUri) {
+    app.use(async (req, _res, next) => {
+      if (req.path === '/health') return next();
+      try {
+        await connectMongo(env);
+        return next();
+      } catch (err) {
+        return next(err);
+      }
+    });
+  }
 
   app.use(createHealthRouter(env));
   app.use('/api/v1', apiLimiter, createApiV1Router(env, store, authLimiter));

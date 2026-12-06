@@ -1,4 +1,4 @@
-const API_ROOT = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '');
+const API_ROOT = (import.meta.env.VITE_API_BASE_URL || 'https://movie-orbit-seven.vercel.app').replace(/\/+$/, '');
 const API_V1 = `${API_ROOT}/api/v1`;
 
 // Admin JWT stays strictly in memory (never localStorage or sessionStorage).

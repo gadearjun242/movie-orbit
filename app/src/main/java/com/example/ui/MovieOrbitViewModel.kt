@@ -19,6 +19,7 @@ import com.example.model.UserPreferences
 import com.example.model.UserProfile
 import com.example.model.WatchHistoryEntry
 import com.example.network.AdCampaignDto
+import com.example.network.MovieOrbitNetworkClient
 import com.example.telegram.TdlibAuthStage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -313,8 +314,18 @@ class MovieOrbitViewModel(
         _snackbarMessages.tryEmit("Please enter a valid server address.")
         return@launch
       }
-      sessionStore.updateApiBaseUrl(trimmed)
-      val status = repository.checkBackendCapabilities(trimmed)
+      val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        trimmed
+      } else {
+        "https://$trimmed"
+      }
+      if (!MovieOrbitNetworkClient.isSecureProductionUrl(withScheme)) {
+        _snackbarMessages.tryEmit("Please use an HTTPS server address.")
+        return@launch
+      }
+      val normalized = MovieOrbitNetworkClient.normalizeApiBaseUrl(withScheme).trimEnd('/')
+      sessionStore.updateApiBaseUrl(normalized)
+      val status = repository.checkBackendCapabilities(normalized)
       _isOffline.value = !status.isBackendReachable
       if (status.isBackendReachable) {
         repository.syncCatalogueAndAccount()

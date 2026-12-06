@@ -19,7 +19,7 @@ android {
     versionCode = 1
     versionName = "1.0.0"
 
-    buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:3000/api/v1\"")
+    buildConfigField("String", "API_BASE_URL", "\"https://movie-orbit-seven.vercel.app/api/v1\"")
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
