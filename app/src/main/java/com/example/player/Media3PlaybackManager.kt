@@ -14,10 +14,16 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.example.telegram.TdlibClientHost
+import java.io.File
 
 data class SelectableTrackInfo(
   val groupIndex: Int,
@@ -28,12 +34,47 @@ data class SelectableTrackInfo(
 
 /**
  * Factory and helper for MovieOrbit's AndroidX Media3 ExoPlayer instances:
+ * - 5-minute playback buffer in RAM (up to 300_000 ms) with instant 1.5s startup.
+ * - 256 MB LRU disk cache for seamless HTTP scrubbing and low-bandwidth replay.
  * - Routes tdlib://channel/.../msg/... URIs to TdlibStreamingDataSource for 2 GB user-side streaming.
  * - Attaches Authorization Bearer header for fallback HTTP Byte-Range streams.
- * - Supports verified local offline MP4 URIs transparently via DefaultDataSource.
  * - Exposes subtitle & audio track controls via DefaultTrackSelector.
  */
 object Media3PlaybackManager {
+
+  @Volatile
+  private var videoCache: SimpleCache? = null
+  private val cacheLock = Any()
+
+  @OptIn(UnstableApi::class)
+  fun getOrCreateVideoCache(context: Context): SimpleCache {
+    val existing = videoCache
+    if (existing != null) return existing
+    return synchronized(cacheLock) {
+      videoCache ?: run {
+        val cacheFolder = File(context.cacheDir, "movieorbit_video_cache").apply { mkdirs() }
+        val evictor = LeastRecentlyUsedCacheEvictor(256L * 1024 * 1024)
+        val databaseProvider = StandaloneDatabaseProvider(context)
+        SimpleCache(cacheFolder, evictor, databaseProvider).also { videoCache = it }
+      }
+    }
+  }
+
+  @OptIn(UnstableApi::class)
+  fun clearVideoCache(context: Context) {
+    runCatching {
+      synchronized(cacheLock) {
+        val cache = videoCache
+        if (cache != null) {
+          cache.keys.forEach { key ->
+            runCatching { cache.removeResource(key) }
+          }
+        } else {
+          File(context.cacheDir, "movieorbit_video_cache").deleteRecursively()
+        }
+      }
+    }
+  }
 
   @OptIn(UnstableApi::class)
   private class SchemeDispatchDataSource(
@@ -88,18 +129,37 @@ object Media3PlaybackManager {
       httpFactory.setDefaultRequestProperties(mapOf("Authorization" to authHeaderValue))
     }
     val defaultFactory = DefaultDataSource.Factory(context, httpFactory)
+
+    val cache = getOrCreateVideoCache(context)
+    val cachedDataSourceFactory = CacheDataSource.Factory()
+      .setCache(cache)
+      .setUpstreamDataSourceFactory(defaultFactory)
+      .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
     val tdlibFactory = TdlibStreamingDataSource.Factory(TdlibClientHost.getInstance(context))
     val combinedFactory = DataSource.Factory {
       SchemeDispatchDataSource(
-        defaultDelegate = defaultFactory.createDataSource(),
+        defaultDelegate = cachedDataSourceFactory.createDataSource(),
         tdlibDelegate = tdlibFactory.createDataSource(),
       )
     }
     val mediaSourceFactory = DefaultMediaSourceFactory(combinedFactory)
 
+    // 5-minute RAM buffer: minBufferMs = 150_000 (2.5m), maxBufferMs = 300_000 (5m)
+    val movieLoadControl = DefaultLoadControl.Builder()
+      .setBufferDurationsMs(
+        150_000,
+        300_000,
+        1_500,
+        3_000,
+      )
+      .setPrioritizeTimeOverSizeThresholds(true)
+      .build()
+
     val player = ExoPlayer.Builder(context)
       .setTrackSelector(trackSelector)
       .setMediaSourceFactory(mediaSourceFactory)
+      .setLoadControl(movieLoadControl)
       .setAudioAttributes(
         AudioAttributes.Builder()
           .setUsage(C.USAGE_MEDIA)
@@ -120,8 +180,19 @@ object Media3PlaybackManager {
       .setConnectTimeoutMs(8_000)
       .setReadTimeoutMs(15_000)
     val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
+    val adLoadControl = DefaultLoadControl.Builder()
+      .setBufferDurationsMs(
+        5_000,
+        12_000,
+        1_000,
+        2_000,
+      )
+      .setPrioritizeTimeOverSizeThresholds(true)
+      .build()
+
     return ExoPlayer.Builder(context)
       .setMediaSourceFactory(mediaSourceFactory)
+      .setLoadControl(adLoadControl)
       .build()
   }
 

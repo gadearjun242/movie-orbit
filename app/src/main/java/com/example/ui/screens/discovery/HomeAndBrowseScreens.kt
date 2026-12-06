@@ -107,6 +107,12 @@ fun HomeScreen(
   val featuredMovies = remember(movies) {
     movies.filter { it.isFeatured }.ifEmpty { movies.take(3) }
   }
+  val recommendedRail = remember(recommendedMovies, movies) {
+    recommendedMovies.ifEmpty { movies.sortedByDescending { it.ratingOutOfFive } }
+  }
+  val newReleases = remember(movies) {
+    movies.sortedByDescending { it.releaseYear }
+  }
   var featuredIndex by remember { mutableIntStateOf(0) }
 
   LaunchedEffect(featuredMovies.size) {
@@ -225,7 +231,6 @@ fun HomeScreen(
           }
 
           item {
-            val recommendedRail = recommendedMovies.ifEmpty { movies.sortedByDescending { it.ratingOutOfFive } }
             MovieRailSection(
               title = "Recommended for You",
               movies = recommendedRail,
@@ -235,15 +240,15 @@ fun HomeScreen(
             )
           }
 
-            item {
-              MovieRailSection(
-                title = "New Releases",
-                movies = movies.sortedByDescending { it.releaseYear },
-                onSeeAllClick = onSeeAllMoviesClick,
-                onMovieClick = onMovieClick,
-                onFavoriteToggle = onFavoriteToggle,
-              )
-            }
+          item {
+            MovieRailSection(
+              title = "New Releases",
+              movies = newReleases,
+              onSeeAllClick = onSeeAllMoviesClick,
+              onMovieClick = onMovieClick,
+              onFavoriteToggle = onFavoriteToggle,
+            )
+          }
           }
         }
       }
@@ -482,7 +487,7 @@ fun MoviesBrowseScreen(
       contentPadding = PaddingValues(horizontal = 20.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      items(genreTabs) { genre ->
+      items(genreTabs, key = { it }) { genre ->
         MovieOrbitFilterChip(
           label = genre,
           selected = selectedGenre == genre,

@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.network.AdCampaignDto
 import com.example.ui.theme.MoBorderSubtle
 import com.example.ui.theme.MoOrangePrimary
@@ -86,8 +88,14 @@ fun MovieOrbitAdBannerCard(
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       if (campaign.mediaUrl.startsWith("https://") || campaign.mediaUrl.startsWith("http://")) {
+        val imageRequest = remember(campaign.mediaUrl) {
+          ImageRequest.Builder(context)
+            .data(campaign.mediaUrl)
+            .crossfade(true)
+            .build()
+        }
         AsyncImage(
-          model = campaign.mediaUrl,
+          model = imageRequest,
           contentDescription = campaign.title,
           contentScale = ContentScale.Crop,
           modifier = Modifier

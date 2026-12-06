@@ -24,3 +24,22 @@
 -keepclassmembers class org.drinkless.tdlib.** { *; }
 -keep class io.github.tdlibandroid.** { *; }
 -dontwarn org.drinkless.tdlib.**
+
+# Moshi & JSON models
+-keepclassmembers class * {
+    @com.squareup.moshi.Json <fields>;
+}
+-keep class com.example.model.** { *; }
+-keep class com.example.network.** { *; }
+-keep class com.example.data.** { *; }
+
+# Media3 ExoPlayer
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**
+
+# Coil Image Loader
+-keep class coil.** { *; }
+-dontwarn coil.**
+
+# Coroutines
+-dontwarn kotlinx.coroutines.**
