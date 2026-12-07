@@ -351,7 +351,16 @@ fun MovieOrbitApp(
         composable(MovieOrbitRoutes.TELEGRAM_CONNECTED) {
           TelegramConnectedScreen(
             profile = userProfile,
-            onContinue = { navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) },
+            onContinue = {
+              if (viewModel.canAccessProtectedAppContent()) {
+                viewModel.markChannelSetupCompleted()
+                navController.navigate(MovieOrbitRoutes.HOME) {
+                  popUpTo(0) { inclusive = true }
+                }
+              } else {
+                navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP)
+              }
+            },
             onSignOut = ::navigateSignOutToLogin,
           )
         }
@@ -401,6 +410,7 @@ fun MovieOrbitApp(
 
         composable(MovieOrbitRoutes.SETUP_COMPLETE) {
           LaunchedEffect(Unit) {
+            viewModel.markChannelSetupCompleted()
             viewModel.refreshLibrary(showFeedback = false)
           }
           SetupCompleteScreen(
@@ -567,6 +577,11 @@ fun MovieOrbitApp(
             onSaveProgress = viewModel::saveWatchProgress,
             onAnalyticsEvent = viewModel::recordAnalyticsEvent,
             onAdEvent = viewModel::recordAdEvent,
+            onSetupDirectStreamingClick = {
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT) {
+                launchSingleTop = true
+              }
+            },
             onClose = { navController.popBackStack() },
           )
         }

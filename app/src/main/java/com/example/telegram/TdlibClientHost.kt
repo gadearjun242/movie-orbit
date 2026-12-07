@@ -154,6 +154,20 @@ class TdlibClientHost(private val appContext: Context) {
       }
     }
 
+    /**
+     * Returns total contiguous cached bytes available starting at [offset] (unbounded Long).
+     */
+    fun availableContiguousLength(offset: Long): Long {
+      synchronized(lock) {
+        for (iv in intervals) {
+          if (offset >= iv.start && offset < iv.endExclusive) {
+            return (iv.endExclusive - offset).coerceAtLeast(0L)
+          }
+        }
+        return 0L
+      }
+    }
+
     fun clear() {
       synchronized(lock) {
         intervals.clear()
@@ -458,18 +472,27 @@ class TdlibClientHost(private val appContext: Context) {
 
     val td = client ?: throw IOException("TDLib session is not active on this device.")
     val resolvedChatId = ensureChatLoaded(td, telegramChannelId)
+    runCatching { td.send(TdApi.OpenChat(resolvedChatId)) }
 
     val expectedTdMessageId = botServerMessageId shl 20
     val message: TdApi.Message = try {
       td.send(TdApi.GetMessage(resolvedChatId, expectedTdMessageId))
     } catch (e: TdException) {
-      val history = try {
+      val recentHistory = try {
         td.send(TdApi.GetChatHistory(resolvedChatId, 0L, 0, 50, false))
       } catch (histErr: TdException) {
         throw IOException("Unable to read Telegram channel history (${histErr.code}): ${histErr.message}", histErr)
       }
-      history.messages.firstOrNull { (it.id shr 20) == botServerMessageId }
-        ?: throw IOException("Message #$botServerMessageId not found in personal Telegram channel.", e)
+      val fromRecent = recentHistory.messages.firstOrNull { (it.id shr 20) == botServerMessageId }
+      if (fromRecent != null) {
+        fromRecent
+      } else {
+        val targetedHistory = runCatching {
+          td.send(TdApi.GetChatHistory(resolvedChatId, expectedTdMessageId, -5, 20, false))
+        }.getOrNull()
+        targetedHistory?.messages?.firstOrNull { (it.id shr 20) == botServerMessageId }
+          ?: throw IOException("Message #$botServerMessageId not found in personal Telegram channel.", e)
+      }
     }
 
     val (tdFile, mimeType, fileName) = when (val content = message.content) {
@@ -549,8 +572,11 @@ class TdlibClientHost(private val appContext: Context) {
     if (fastAvail > 0 && fastPath.isNotBlank()) {
       val fastFile = File(fastPath)
       if (fastFile.exists() && fastFile.length() >= offset + fastAvail) {
-        maybeAdvanceLookahead(fileId, offset + fastAvail, totalSize, priority)
-        return readSliceFromDisk(fastFile, offset, fastAvail)
+        val bytes = readSliceFromDisk(fastFile, offset, fastAvail)
+        if (bytes.isNotEmpty()) {
+          maybeAdvanceLookahead(fileId, offset + bytes.size, totalSize, priority)
+          return bytes
+        }
       }
     }
 
@@ -566,8 +592,11 @@ class TdlibClientHost(private val appContext: Context) {
       if (recheckAvail > 0 && recheckPath.isNotBlank()) {
         val diskFile = File(recheckPath)
         if (diskFile.exists() && diskFile.length() >= offset + recheckAvail) {
-          maybeAdvanceLookahead(fileId, offset + recheckAvail, totalSize, priority)
-          return@withLock readSliceFromDisk(diskFile, offset, recheckAvail)
+          val bytes = readSliceFromDisk(diskFile, offset, recheckAvail)
+          if (bytes.isNotEmpty()) {
+            maybeAdvanceLookahead(fileId, offset + bytes.size, totalSize, priority)
+            return@withLock bytes
+          }
         }
       }
 
@@ -585,11 +614,14 @@ class TdlibClientHost(private val appContext: Context) {
       }
       latestFiles[fileId] = initialFile
       tracker.recordFileState(initialFile)
+      if (!initialFile.local.canBeDownloaded && !initialFile.local.isDownloadingCompleted) {
+        throw IOException("Telegram file cannot be downloaded right now.")
+      }
       tracker.activeCursorStart = offset
       tracker.activeCursorEnd = offset + windowLimit
 
       val minNeeded = minOf(clampedLen, INITIAL_READY_MIN_BYTES)
-      val deadlineMs = System.currentTimeMillis() + 25_000L
+      val deadlineMs = System.currentTimeMillis() + 45_000L
       var lastPollMs = 0L
 
       while (System.currentTimeMillis() < deadlineMs) {
@@ -602,7 +634,11 @@ class TdlibClientHost(private val appContext: Context) {
         if ((avail >= minNeeded || (totalSize > 0L && offset + avail >= totalSize)) && path.isNotBlank()) {
           val diskFile = File(path)
           if (diskFile.exists() && diskFile.length() >= offset + avail) {
-            return@withLock readSliceFromDisk(diskFile, offset, avail)
+            val bytes = readSliceFromDisk(diskFile, offset, avail)
+            if (bytes.isNotEmpty()) {
+              maybeAdvanceLookahead(fileId, offset + bytes.size, totalSize, priority)
+              return@withLock bytes
+            }
           }
         }
 
@@ -630,27 +666,31 @@ class TdlibClientHost(private val appContext: Context) {
     if (totalSize > 0L && readCursorEnd >= totalSize) return
     val tracker = trackerFor(fileId)
     if (tracker.isCompleted) return
-    val currentWindowEnd = tracker.activeCursorEnd
-    if (currentWindowEnd > 0L && (currentWindowEnd - readCursorEnd) > LOOKAHEAD_TRIGGER_BYTES) {
+
+    // Keep the TDLib download window anchored at readCursorEnd (never skip over un-downloaded gaps),
+    // extending the window forward once < 4 MB of contiguous buffered bytes remain ahead.
+    val contiguousAhead = tracker.availableContiguousLength(readCursorEnd)
+    if (contiguousAhead >= LOOKAHEAD_TRIGGER_BYTES) {
       return
     }
-    // Check if the next bytes are already cached on disk
-    val nextStart = if (currentWindowEnd > readCursorEnd) currentWindowEnd else readCursorEnd
-    if (tracker.availableContiguousBytes(nextStart, INITIAL_READY_MIN_BYTES) >= INITIAL_READY_MIN_BYTES) {
+    val desiredWindowEnd = if (totalSize > 0L) {
+      minOf(totalSize, readCursorEnd + STREAM_WINDOW_BYTES)
+    } else {
+      readCursorEnd + STREAM_WINDOW_BYTES
+    }
+    if (tracker.activeCursorStart <= readCursorEnd &&
+      tracker.activeCursorEnd >= desiredWindowEnd - (1024L * 1024L)
+    ) {
       return
     }
     val td = client ?: return
-    val nextLimit = if (totalSize > 0L) {
-      minOf(STREAM_WINDOW_BYTES, (totalSize - nextStart).coerceAtLeast(0L))
-    } else {
-      STREAM_WINDOW_BYTES
-    }
+    val nextLimit = (desiredWindowEnd - readCursorEnd).coerceAtLeast(0L)
     if (nextLimit <= 0L) return
-    tracker.activeCursorStart = nextStart
-    tracker.activeCursorEnd = nextStart + nextLimit
+    tracker.activeCursorStart = readCursorEnd
+    tracker.activeCursorEnd = readCursorEnd + nextLimit
     scope.launch {
       runCatching {
-        td.send(TdApi.DownloadFile(fileId, priority, nextStart, nextLimit, false))
+        td.send(TdApi.DownloadFile(fileId, priority, readCursorEnd, nextLimit, false))
       }
     }
   }

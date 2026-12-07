@@ -4,6 +4,38 @@ import { ApiError } from '../middleware/errorHandler.js';
 import { computeRecommendations } from '../services/recommendationService.js';
 import { callTelegramBotApi, getTelegramBotFileUrl } from '../services/telegramBotService.js';
 
+export const STREAM_MAX_CHUNK_BYTES = 2 * 1024 * 1024;
+export const TELEGRAM_BOT_API_MAX_BYTES = 20 * 1024 * 1024;
+
+export function resolveBoundedRange(rangeHeader, fileSizeBytes) {
+  const knownSize = Number(fileSizeBytes || 0);
+  if (typeof rangeHeader === 'string' && rangeHeader.trim()) {
+    const match = /^bytes=(\d+)-(\d*)$/i.exec(rangeHeader.trim());
+    if (match) {
+      const start = Number(match[1]);
+      const reqEnd = match[2] ? Number(match[2]) : null;
+      if (!Number.isFinite(start) || start < 0) {
+        return { rangeNotSatisfiable: true, totalSize: knownSize };
+      }
+      if (knownSize > 0 && start >= knownSize) {
+        return { rangeNotSatisfiable: true, totalSize: knownSize };
+      }
+      const maxWindowEnd = start + STREAM_MAX_CHUNK_BYTES - 1;
+      const capByFile = knownSize > 0 ? knownSize - 1 : maxWindowEnd;
+      const end =
+        reqEnd !== null && Number.isFinite(reqEnd) && reqEnd >= start
+          ? Math.min(reqEnd, maxWindowEnd, capByFile)
+          : Math.min(maxWindowEnd, capByFile);
+      return { header: `bytes=${start}-${end}`, start, end };
+    }
+    return { header: rangeHeader.trim() };
+  }
+
+  const defaultEnd =
+    knownSize > 0 ? Math.min(STREAM_MAX_CHUNK_BYTES - 1, knownSize - 1) : STREAM_MAX_CHUNK_BYTES - 1;
+  return { header: `bytes=0-${defaultEnd}`, start: 0, end: defaultEnd };
+}
+
 function mapMovieForClient(movie, favSet, deliveryMap) {
   const delivery = deliveryMap.get(movie.publicId);
   let availability = 'AVAILABLE_IN_CHANNEL';
@@ -204,7 +236,7 @@ export function createMoviesRouter(env, store) {
 
   /**
    * Authenticated HTTP Byte-Range proxy from Telegram Bot file URL (for <=20MB bot-accessible files)
-   * or MTProto range bridge, keeping TELEGRAM_BOT_TOKEN and TELEGRAM_API_HASH off Android devices.
+   * bounded to 2 MB chunks per request so serverless payload limits are never exceeded.
    */
   router.get('/movies/:id/stream', requireUser, async (req, res, next) => {
     try {
@@ -250,10 +282,44 @@ export function createMoviesRouter(env, store) {
         return next(new ApiError(404, 'ASSET_NOT_FOUND', 'No Telegram media asset linked to this movie.'));
       }
 
-      const fileUrl = await getTelegramBotFileUrl(asset.fileId, env);
+      if (Number(asset.fileSizeBytes || 0) > TELEGRAM_BOT_API_MAX_BYTES) {
+        return next(
+          new ApiError(
+            413,
+            'TELEGRAM_FILE_TOO_LARGE_FOR_BOT_PROXY',
+            'Files over 20 MB require Direct Telegram Streaming (TDLib) on the device.'
+          )
+        );
+      }
+
+      const boundedRange = resolveBoundedRange(req.headers.range, asset.fileSizeBytes);
+      if (boundedRange.rangeNotSatisfiable) {
+        if (boundedRange.totalSize > 0) {
+          res.setHeader('Content-Range', `bytes */${boundedRange.totalSize}`);
+        }
+        return res.status(416).end();
+      }
+
+      let fileUrl;
+      try {
+        fileUrl = await getTelegramBotFileUrl(asset.fileId, env);
+      } catch (botErr) {
+        const msg = String(botErr?.message || '').toLowerCase();
+        if (msg.includes('file is too big')) {
+          return next(
+            new ApiError(
+              413,
+              'TELEGRAM_FILE_TOO_LARGE_FOR_BOT_PROXY',
+              'Files over 20 MB require Direct Telegram Streaming (TDLib) on the device.'
+            )
+          );
+        }
+        throw botErr;
+      }
+
       const upstreamHeaders = {};
-      if (typeof req.headers.range === 'string') {
-        upstreamHeaders.Range = req.headers.range;
+      if (boundedRange.header) {
+        upstreamHeaders.Range = boundedRange.header;
       }
 
       const upstreamRes = await fetch(fileUrl, { headers: upstreamHeaders });

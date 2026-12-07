@@ -158,6 +158,7 @@ class MovieOrbitViewModel(
   }
 
   private suspend fun hydrateInitialData() {
+    repository.restoreProfileFromVault()
     val savedUrl = sessionStore.apiBaseUrl.first()
     val status = repository.checkBackendCapabilities(savedUrl)
     _isOffline.value = !status.isBackendReachable
@@ -202,7 +203,7 @@ class MovieOrbitViewModel(
 
   fun canAccessProtectedAppContent(): Boolean =
     userProfile.value.isSignedIn &&
-      (personalChannel.value.state == PersonalChannelState.CONNECTED || (isOffline.value && setupCompleted.value))
+      (personalChannel.value.state == PersonalChannelState.CONNECTED || setupCompleted.value)
 
   fun completeOnboarding() {
     viewModelScope.launch {
@@ -214,6 +215,7 @@ class MovieOrbitViewModel(
     viewModelScope.launch {
       sessionStore.markOnboardingCompleted(true)
       if (userProfile.value.isSignedIn && personalChannel.value.state == PersonalChannelState.CONNECTED) {
+        sessionStore.savePersonalChannel(personalChannel.value)
         sessionStore.markSetupCompleted(true)
       }
     }

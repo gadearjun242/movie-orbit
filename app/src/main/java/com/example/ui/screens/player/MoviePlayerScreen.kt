@@ -82,6 +82,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -167,6 +168,7 @@ fun MoviePlayerScreen(
   onSaveProgress: (movieId: String, positionMs: Long, durationMs: Long, completed: Boolean) -> Unit,
   onAnalyticsEvent: (eventType: String, movieId: String, sessionId: String, watchedMs: Long, completionPct: Int) -> Unit,
   onAdEvent: (campaignId: String, eventType: String, movieId: String, sessionId: String, slotIndex: Int) -> Unit,
+  onSetupDirectStreamingClick: () -> Unit = {},
   onClose: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -215,6 +217,9 @@ fun MoviePlayerScreen(
   var errorMessage by remember(movie?.id) { mutableStateOf<String?>(null) }
   var triedHttpFallback by remember(movie?.id) { mutableStateOf(false) }
   var needsHttpFallback by remember(movie?.id) { mutableStateOf(false) }
+  var sourceAttemptTick by remember(movie?.id) { mutableIntStateOf(0) }
+  var autoRetryCount by remember(movie?.id) { mutableIntStateOf(0) }
+  var needsTransientRetry by remember(movie?.id) { mutableStateOf(false) }
 
   var playerMode by remember(movie?.id) {
     mutableStateOf(if (movie == null) PlayerPreviewMode.UNAVAILABLE else PlayerPreviewMode.BUFFERING)
@@ -321,19 +326,29 @@ fun MoviePlayerScreen(
     }
   }
 
-  // Load source, resume position, ad state
-  LaunchedEffect(movie?.id) {
+  // Load source (re-resolves on Retry), resume position, and ad state
+  LaunchedEffect(movie?.id, sourceAttemptTick) {
     if (movie == null) return@LaunchedEffect
-    val src = resolveSource(movie.id)
-    playbackSource = src
-    val savedMs = loadInitialProgressMs(movie.id)
-    currentPositionMs = savedMs
-    val loadedAd = loadAdSessionState(movie.id, sessionId)
-    adState = loadedAd
+    playbackSource = null
+    errorMessage = null
+    triedHttpFallback = false
+    needsHttpFallback = false
+    autoRetryCount = 0
+    needsTransientRetry = false
+    playerMode = PlayerPreviewMode.BUFFERING
+
+    if (sourceAttemptTick == 0) {
+      val savedMs = loadInitialProgressMs(movie.id)
+      if (currentPositionMs == 0L) {
+        currentPositionMs = savedMs
+      }
+      adState = loadAdSessionState(movie.id, sessionId)
+    }
+    playbackSource = resolveSource(movie.id)
   }
 
-  val playerPair = remember(playbackSource?.authHeaderValue) {
-    Media3PlaybackManager.createMoviePlayer(context, playbackSource?.authHeaderValue)
+  val playerPair = remember(movie?.id) {
+    Media3PlaybackManager.createMoviePlayer(context)
   }
   val exoPlayer = playerPair.first
   val trackSelector = playerPair.second
@@ -383,12 +398,24 @@ fun MoviePlayerScreen(
       }
 
       override fun onPlayerError(error: PlaybackException) {
-        if (playbackSource?.isTdlibDirect == true && !triedHttpFallback && resolveHttpFallback != null) {
+        val currentSrc = playbackSource
+        val maxRetries = if (currentSrc?.isTdlibDirect == true) 1 else 2
+        val isRecoverableIo = error.errorCode != PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
+        if (isRecoverableIo && autoRetryCount < maxRetries) {
+          autoRetryCount += 1
+          needsTransientRetry = true
+          playerMode = PlayerPreviewMode.BUFFERING
+        } else if (currentSrc?.isTdlibDirect == true && !triedHttpFallback && resolveHttpFallback != null) {
           triedHttpFallback = true
+          autoRetryCount = 0
           needsHttpFallback = true
           playerMode = PlayerPreviewMode.BUFFERING
         } else {
-          errorMessage = "Stream interrupted. Check your connection and try again."
+          errorMessage = if (currentSrc?.requiresTdlibAuth == true && currentSrc.isTdlibDirect.not()) {
+            "Full movies over 20 MB require Direct Telegram Streaming on this device."
+          } else {
+            "Stream interrupted. Check your connection and try again."
+          }
           playerMode = PlayerPreviewMode.ERROR
         }
       }
@@ -410,6 +437,19 @@ fun MoviePlayerScreen(
     }
   }
 
+  // Short automatic retry for transient network / TDLib slice glitches
+  LaunchedEffect(needsTransientRetry) {
+    if (needsTransientRetry) {
+      delay(900L)
+      needsTransientRetry = false
+      if (currentPositionMs > 0L) {
+        exoPlayer.seekTo(currentPositionMs)
+      }
+      exoPlayer.prepare()
+      exoPlayer.playWhenReady = true
+    }
+  }
+
   // Automatic HTTP Byte-Range fallback if TDLib direct stream hits Chat not found / error
   LaunchedEffect(needsHttpFallback) {
     val m = movie ?: return@LaunchedEffect
@@ -419,9 +459,10 @@ fun MoviePlayerScreen(
     }
   }
 
-  // Prepare movie URI once resolved
-  LaunchedEffect(playbackSource?.uri) {
+  // Prepare movie URI once resolved (re-triggers cleanly on Retry because playbackSource resets to null first)
+  LaunchedEffect(playbackSource) {
     val src = playbackSource ?: return@LaunchedEffect
+    autoRetryCount = 0
     Media3PlaybackManager.prepareUri(exoPlayer, src.uri, currentPositionMs)
     val preDecision = adState?.let {
       AdPlaybackScheduler.nextBreakToShow(
@@ -806,21 +847,33 @@ fun MoviePlayerScreen(
           Text("Buffering stream...", style = MaterialTheme.typography.titleMedium, color = MoTextPrimary)
         }
       } else if (playerMode == PlayerPreviewMode.ERROR && activeAdBreak == null) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(28.dp)) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          modifier = Modifier.padding(28.dp),
+        ) {
           Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = MoError, modifier = Modifier.size(44.dp))
           Spacer(modifier = Modifier.height(10.dp))
-          Text(errorMessage ?: "Playback interrupted", style = MaterialTheme.typography.titleMedium, color = MoTextPrimary)
+          Text(
+            text = errorMessage ?: "Playback interrupted",
+            style = MaterialTheme.typography.titleMedium,
+            color = MoTextPrimary,
+            textAlign = TextAlign.Center,
+          )
           Spacer(modifier = Modifier.height(14.dp))
           MovieOrbitPrimaryButton(
             text = "Retry",
-            onClick = {
-              errorMessage = null
-              playerMode = PlayerPreviewMode.BUFFERING
-              exoPlayer.prepare()
-              exoPlayer.play()
-            },
+            onClick = { sourceAttemptTick += 1 },
             leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null, tint = MoBackground, modifier = Modifier.size(16.dp)) },
+            modifier = Modifier.testTag("player_retry_button"),
           )
+          if (playbackSource?.requiresTdlibAuth == true && playbackSource?.isTdlibDirect == false) {
+            Spacer(modifier = Modifier.height(10.dp))
+            MovieOrbitSecondaryButton(
+              text = "Enable Direct Streaming",
+              onClick = onSetupDirectStreamingClick,
+              modifier = Modifier.testTag("player_enable_direct_streaming_button"),
+            )
+          }
         }
       }
     }

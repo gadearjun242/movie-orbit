@@ -53,4 +53,12 @@ class NetworkAndDeepLinkTest {
     assertNull(TdlibStreamingDataSource.parseChannelAndMessageString("tdlib://channel/-1001987654321/msg/0"))
     assertNull(TdlibStreamingDataSource.parseChannelAndMessageString("tdlib://channel/-1001987654321"))
   }
+
+  @Test
+  fun parsesContentRangeTotalForChunkedHttpStreams() {
+    assertEquals(15_728_640L, com.example.player.Media3PlaybackManager.parseContentRangeTotal("bytes 0-2097151/15728640"))
+    assertEquals(524_288L, com.example.player.Media3PlaybackManager.parseContentRangeTotal("bytes 100-524287/524288"))
+    assertNull(com.example.player.Media3PlaybackManager.parseContentRangeTotal("bytes 0-1023/*"))
+    assertNull(com.example.player.Media3PlaybackManager.parseContentRangeTotal(null))
+  }
 }

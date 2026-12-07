@@ -21,6 +21,9 @@ class MovieOrbitSessionStore(private val context: Context) {
   companion object {
     private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
     private val KEY_SETUP_COMPLETED = booleanPreferencesKey("setup_completed")
+    private val KEY_PERSONAL_CHANNEL_STATE = stringPreferencesKey("personal_channel_state")
+    private val KEY_PERSONAL_CHANNEL_TITLE = stringPreferencesKey("personal_channel_title")
+    private val KEY_PERSONAL_CHANNEL_BOT = stringPreferencesKey("personal_channel_bot")
     private val KEY_API_BASE_URL = stringPreferencesKey("api_base_url")
     private val KEY_FAV_GENRES = stringSetPreferencesKey("pref_favorite_genres")
     private val KEY_PREF_LANGUAGES = stringSetPreferencesKey("pref_languages")
@@ -39,6 +42,19 @@ class MovieOrbitSessionStore(private val context: Context) {
 
   val setupCompleted: Flow<Boolean> =
     context.appPreferencesDataStore.data.map { it[KEY_SETUP_COMPLETED] ?: false }
+
+  val cachedPersonalChannel: Flow<com.example.model.PersonalChannelInfo?> =
+    context.appPreferencesDataStore.data.map { prefs ->
+      val rawState = prefs[KEY_PERSONAL_CHANNEL_STATE] ?: return@map null
+      val parsedState = runCatching {
+        com.example.model.PersonalChannelState.valueOf(rawState)
+      }.getOrNull() ?: return@map null
+      com.example.model.PersonalChannelInfo(
+        channelTitle = prefs[KEY_PERSONAL_CHANNEL_TITLE] ?: "MovieOrbit — My Movies",
+        state = parsedState,
+        botUsername = prefs[KEY_PERSONAL_CHANNEL_BOT] ?: "",
+      )
+    }
 
   val apiBaseUrl: Flow<String> =
     context.appPreferencesDataStore.data.map { prefs ->
@@ -82,6 +98,27 @@ class MovieOrbitSessionStore(private val context: Context) {
 
   suspend fun markSetupCompleted(completed: Boolean = true) {
     context.appPreferencesDataStore.edit { it[KEY_SETUP_COMPLETED] = completed }
+  }
+
+  suspend fun savePersonalChannel(info: com.example.model.PersonalChannelInfo) {
+    context.appPreferencesDataStore.edit { prefs ->
+      prefs[KEY_PERSONAL_CHANNEL_STATE] = info.state.name
+      prefs[KEY_PERSONAL_CHANNEL_TITLE] = info.channelTitle
+      prefs[KEY_PERSONAL_CHANNEL_BOT] = info.botUsername
+      if (info.state == com.example.model.PersonalChannelState.CONNECTED) {
+        prefs[KEY_ONBOARDING_COMPLETED] = true
+        prefs[KEY_SETUP_COMPLETED] = true
+      }
+    }
+  }
+
+  suspend fun clearPersonalChannel() {
+    context.appPreferencesDataStore.edit { prefs ->
+      prefs.remove(KEY_PERSONAL_CHANNEL_STATE)
+      prefs.remove(KEY_PERSONAL_CHANNEL_TITLE)
+      prefs.remove(KEY_PERSONAL_CHANNEL_BOT)
+      prefs[KEY_SETUP_COMPLETED] = false
+    }
   }
 
   suspend fun markNotificationPermissionRequested(requested: Boolean = true) {

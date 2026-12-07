@@ -589,3 +589,81 @@ test('Telegram bot /start login supports HTTPS return bounce, single-use /exchan
   }
 });
 
+test('Movie stream proxy bounds open ranges to 2MB chunks and rejects >20MB Bot proxy requests with 413', async () => {
+  const { resolveBoundedRange, STREAM_MAX_CHUNK_BYTES } = await import('../src/routes/movies.routes.js');
+  assert.deepEqual(resolveBoundedRange('bytes=0-', 10_000_000), {
+    header: `bytes=0-${STREAM_MAX_CHUNK_BYTES - 1}`,
+    start: 0,
+    end: STREAM_MAX_CHUNK_BYTES - 1
+  });
+  assert.deepEqual(resolveBoundedRange(undefined, 1_500_000), {
+    header: 'bytes=0-1499999',
+    start: 0,
+    end: 1_499_999
+  });
+  assert.deepEqual(resolveBoundedRange('bytes=1500000-', 1_500_000), {
+    rangeNotSatisfiable: true,
+    totalSize: 1_500_000
+  });
+
+  const { server, baseUrl, store } = await createTestServer();
+  try {
+    const claimRes = await fetch(`${baseUrl}/api/v1/admin/auth/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'streamadmin@movieorbit.app', password: 'StrongPassword123!' })
+    });
+    const { accessToken: adminToken } = await claimRes.json();
+
+    const assetRes = await fetch(`${baseUrl}/api/v1/admin/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        sourceMessageId: 881,
+        fileName: 'Full_Movie_250MB.mp4',
+        fileSizeBytes: 250 * 1024 * 1024,
+        durationSeconds: 7200,
+        qualityLabel: '1080p'
+      })
+    });
+    const { asset } = await assetRes.json();
+    await store.createMovieAsset({
+      ...asset,
+      fileId: 'BAACAgLargeFileMockId',
+      fileUniqueId: 'AgADLargeUnique'
+    });
+
+    const movieRes = await fetch(`${baseUrl}/api/v1/admin/movies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        title: 'Large Stream Film',
+        releaseYear: 2025,
+        genres: ['Action'],
+        status: 'PUBLISHED',
+        assetId: asset.publicId
+      })
+    });
+    const { movie } = await movieRes.json();
+
+    const signed = signTelegramPayload(
+      { id: 31337, first_name: 'StreamTester', auth_date: Math.floor(Date.now() / 1000) },
+      TEST_BOT_TOKEN
+    );
+    const { accessToken } = await (await fetch(`${baseUrl}/api/v1/auth/telegram/callback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...signed, deviceId: 'dev-stream-1' })
+    })).json();
+
+    const streamRes = await fetch(`${baseUrl}/api/v1/movies/${movie.publicId}/stream`, {
+      headers: { Authorization: `Bearer ${accessToken}`, Range: 'bytes=0-' }
+    });
+    assert.equal(streamRes.status, 413);
+    const streamErr = await streamRes.json();
+    assert.equal(streamErr.error.code, 'TELEGRAM_FILE_TOO_LARGE_FOR_BOT_PROXY');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
