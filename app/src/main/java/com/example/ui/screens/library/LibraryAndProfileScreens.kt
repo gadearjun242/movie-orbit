@@ -51,6 +51,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -177,7 +178,7 @@ fun FavoritesScreen(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
           ) {
-            items(sorted, key = { it.id }) { movie ->
+            items(sorted, key = { it.id }, contentType = { "poster_card" }) { movie ->
               MoviePosterCard(
                 movie = movie,
                 onClick = { onMovieClick(movie.id) },
@@ -404,6 +405,7 @@ private fun ProfileMenuRow(
   Row(
     modifier = Modifier
       .fillMaxWidth()
+      .minimumInteractiveComponentSize()
       .clickable(onClick = onClick)
       .padding(horizontal = 18.dp, vertical = 16.dp)
       .testTag("profile_menu_${title.lowercase().replace(" ", "_")}"),
@@ -466,10 +468,10 @@ fun WatchHistoryScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
         if (downloads.isNotEmpty()) {
-          item {
+          item(key = "header_dl", contentType = "section_header") {
             Text("Offline downloads", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
           }
-          items(downloads, key = { "dl_${it.movieId}" }) { dl ->
+          items(downloads, key = { "dl_${it.movieId}" }, contentType = { "download_row" }) { dl ->
             Surface(
               shape = RoundedCornerShape(18.dp),
               color = MoSurfaceRaised,

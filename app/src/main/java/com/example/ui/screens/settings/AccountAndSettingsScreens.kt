@@ -62,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -169,7 +170,7 @@ fun NotificationsScreen(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        items(NotificationFilterTab.entries) { tab ->
+        items(NotificationFilterTab.entries, key = { it.name }, contentType = { "notif_tab" }) { tab ->
           val active = selectedFilter == tab
           Surface(
             onClick = { selectedFilter = tab },
@@ -177,6 +178,7 @@ fun NotificationsScreen(
             color = if (active) MoOrangePrimary.copy(alpha = 0.18f) else MoSurfaceRaised,
             border = BorderStroke(1.dp, if (active) MoOrangePrimary else MoBorderSubtle),
             modifier = Modifier
+              .minimumInteractiveComponentSize()
               .height(40.dp)
               .testTag("notif_filter_${tab.name.lowercase()}"),
           ) {
@@ -207,7 +209,7 @@ fun NotificationsScreen(
           contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          items(filteredNotifications, key = { it.id }) { item ->
+          items(filteredNotifications, key = { it.id }, contentType = { "notification_card" }) { item ->
             val (icon, tint, categoryLabel) = when (item.kind) {
               NotificationKind.NEW_MOVIE -> Triple(Icons.Filled.Movie, MoOrangePrimary, "New Movie")
               NotificationKind.FAVORITE_UPDATE -> Triple(Icons.Filled.Favorite, MoOrangePrimary, "Favorite")
@@ -1103,6 +1105,7 @@ private fun SettingsValueRow(
   Row(
     modifier = Modifier
       .fillMaxWidth()
+      .minimumInteractiveComponentSize()
       .clickable(onClick = onClick)
       .padding(horizontal = 16.dp, vertical = 15.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -1128,6 +1131,7 @@ private fun SettingsSwitchRow(
   Row(
     modifier = Modifier
       .fillMaxWidth()
+      .minimumInteractiveComponentSize()
       .padding(horizontal = 16.dp, vertical = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -1152,6 +1156,7 @@ private fun AboutLinkRow(title: String, onClick: () -> Unit) {
   Row(
     modifier = Modifier
       .fillMaxWidth()
+      .minimumInteractiveComponentSize()
       .clickable(onClick = onClick)
       .padding(horizontal = 18.dp, vertical = 16.dp),
     verticalAlignment = Alignment.CenterVertically,

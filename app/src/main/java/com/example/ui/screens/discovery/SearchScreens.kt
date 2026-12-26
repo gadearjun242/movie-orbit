@@ -69,7 +69,9 @@ import com.example.ui.components.MovieOrbitEmptyState
 import com.example.ui.components.MovieOrbitFilterChip
 import com.example.ui.components.MovieOrbitPrimaryButton
 import com.example.ui.components.OrbitPosterArtwork
+import com.example.ui.components.QualityBadgePill
 import com.example.ui.components.SubScreenTopBar
+import com.example.ui.components.bestQualityBadgeLabel
 import com.example.ui.theme.MoBackground
 import com.example.ui.theme.MoBorderSubtle
 import com.example.ui.theme.MoOrangePrimary
@@ -247,14 +249,21 @@ fun SearchScreen(
                   horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                   Text(term, style = MaterialTheme.typography.labelLarge, color = MoTextPrimary)
-                  Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = "Remove $term",
-                    tint = MoTextSecondary,
+                  Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                      .size(16.dp)
-                      .clickable { onRemoveRecentSearch(term) },
-                  )
+                      .minimumInteractiveComponentSize()
+                      .clip(CircleShape)
+                      .clickable { onRemoveRecentSearch(term) }
+                      .padding(4.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.Close,
+                      contentDescription = "Remove $term",
+                      tint = MoTextSecondary,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
                 }
               }
             }
@@ -353,8 +362,8 @@ fun SearchResultsScreen(
         color = MoSurfaceRaised,
         border = BorderStroke(1.dp, MoBorderSubtle),
         modifier = Modifier
-          .size(44.dp)
-          .minimumInteractiveComponentSize(),
+          .minimumInteractiveComponentSize()
+          .size(44.dp),
       ) {
         Box(contentAlignment = Alignment.Center) {
           Icon(
@@ -403,6 +412,7 @@ fun SearchResultsScreen(
           shape = CircleShape,
           color = MoSurfaceRaised,
           border = BorderStroke(1.dp, MoBorderSubtle),
+          modifier = Modifier.minimumInteractiveComponentSize(),
         ) {
           Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -418,6 +428,7 @@ fun SearchResultsScreen(
           shape = CircleShape,
           color = MoSurfaceRaised,
           border = BorderStroke(1.dp, MoBorderSubtle),
+          modifier = Modifier.minimumInteractiveComponentSize(),
         ) {
           Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -446,7 +457,8 @@ fun SearchResultsScreen(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        items(results, key = { it.id }) { movie ->
+        items(results, key = { it.id }, contentType = { "search_result_card" }) { movie ->
+          val topQuality = remember(movie.videoQualities) { bestQualityBadgeLabel(movie) }
           Surface(
             onClick = { onMovieClick(movie.id) },
             shape = RoundedCornerShape(18.dp),
@@ -489,6 +501,9 @@ fun SearchResultsScreen(
                     Text(" / 5", style = MaterialTheme.typography.bodySmall, color = MoTextMuted)
                   }
                   AvailabilityBadgePill(movie.availability)
+                  if (topQuality != null) {
+                    QualityBadgePill(label = topQuality)
+                  }
                 }
               }
               IconButton(onClick = { onFavoriteToggle(movie.id) }) {

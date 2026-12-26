@@ -153,6 +153,21 @@ fun DownloadsScreen(
               }
             }
 
+            val totalPool = (usedBytes + freeBytes).coerceAtLeast(1L)
+            val usedFraction = (usedBytes.toFloat() / totalPool.toFloat()).coerceIn(
+              if (usedBytes > 0L) 0.02f else 0f,
+              1f,
+            )
+            LinearProgressIndicator(
+              progress = { usedFraction },
+              color = MoOrangePrimary,
+              trackColor = MoSurfaceSecondary,
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape),
+            )
+
             Row(
               modifier = Modifier.fillMaxWidth(),
               verticalAlignment = Alignment.CenterVertically,
@@ -199,10 +214,10 @@ fun DownloadsScreen(
         }
       } else {
         if (activeDownloads.isNotEmpty()) {
-          item {
+          item(key = "header_active", contentType = "section_header") {
             Text("Downloading (${activeDownloads.size})", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
           }
-          items(activeDownloads, key = { "active_${it.movieId}" }) { record ->
+          items(activeDownloads, key = { "active_${it.movieId}" }, contentType = { "download_card" }) { record ->
             DownloadItemCard(
               record = record,
               onCardClick = { onMovieClick(record.movieId) },
@@ -215,10 +230,10 @@ fun DownloadsScreen(
         }
 
         if (pausedOrFailed.isNotEmpty()) {
-          item {
+          item(key = "header_paused", contentType = "section_header") {
             Text("Paused & Waiting (${pausedOrFailed.size})", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
           }
-          items(pausedOrFailed, key = { "paused_${it.movieId}" }) { record ->
+          items(pausedOrFailed, key = { "paused_${it.movieId}" }, contentType = { "download_card" }) { record ->
             DownloadItemCard(
               record = record,
               onCardClick = { onMovieClick(record.movieId) },
@@ -231,10 +246,10 @@ fun DownloadsScreen(
         }
 
         if (completedDownloads.isNotEmpty()) {
-          item {
+          item(key = "header_done", contentType = "section_header") {
             Text("Downloaded Offline (${completedDownloads.size})", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
           }
-          items(completedDownloads, key = { "done_${it.movieId}" }) { record ->
+          items(completedDownloads, key = { "done_${it.movieId}" }, contentType = { "download_card" }) { record ->
             DownloadItemCard(
               record = record,
               onCardClick = { onMovieClick(record.movieId) },

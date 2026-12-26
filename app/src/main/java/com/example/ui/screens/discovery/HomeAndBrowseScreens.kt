@@ -1,5 +1,8 @@
 package com.example.ui.screens.discovery
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +77,8 @@ import com.example.ui.components.MovieOrbitPrimaryButton
 import com.example.ui.components.MovieOrbitSmartBannerSlot
 import com.example.ui.components.MoviePosterCard
 import com.example.ui.components.OrbitPosterArtwork
+import com.example.ui.components.QualityBadgePill
+import com.example.ui.components.bestQualityBadgeLabel
 import com.example.ui.theme.MoBackground
 import com.example.ui.theme.MoBorderSubtle
 import com.example.ui.theme.MoOrangePrimary
@@ -199,7 +205,7 @@ fun HomeScreen(
           ) {
           if (featuredMovies.isNotEmpty()) {
             val activeFeatured = featuredMovies[featuredIndex.coerceIn(featuredMovies.indices)]
-            item {
+            item(key = "hero", contentType = "hero") {
               FeaturedHeroCard(
                 movie = activeFeatured,
                 totalCount = featuredMovies.size,
@@ -218,7 +224,7 @@ fun HomeScreen(
           }
 
           if (bannerAd != null || unityAdsInitialized) {
-            item {
+            item(key = "banner_ad", contentType = "banner_ad") {
               Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                 MovieOrbitSmartBannerSlot(
                   campaign = bannerAd,
@@ -229,7 +235,7 @@ fun HomeScreen(
             }
           }
 
-          item {
+          item(key = "rail_trending", contentType = "movie_rail") {
             MovieRailSection(
               title = "Trending Now",
               movies = movies,
@@ -239,7 +245,7 @@ fun HomeScreen(
             )
           }
 
-          item {
+          item(key = "rail_recommended", contentType = "movie_rail") {
             MovieRailSection(
               title = "Recommended for You",
               movies = recommendedRail,
@@ -249,7 +255,7 @@ fun HomeScreen(
             )
           }
 
-          item {
+          item(key = "rail_new_releases", contentType = "movie_rail") {
             MovieRailSection(
               title = "New Releases",
               movies = newReleases,
@@ -278,100 +284,130 @@ private fun FeaturedHeroCard(
     modifier = Modifier.padding(horizontal = 20.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
-    Box(
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(220.dp)
-        .clip(RoundedCornerShape(22.dp))
-        .border(1.dp, MoBorderSubtle, RoundedCornerShape(22.dp))
-        .clickable(onClick = onCardClick)
-        .testTag("home_featured_hero"),
-    ) {
-      OrbitPosterArtwork(
-        title = movie.title,
-        imageUrl = movie.backdropUrl ?: movie.posterUrl,
-        modifier = Modifier.fillMaxSize(),
-        showCaptionOverlay = false,
-      )
+    Crossfade(
+      targetState = movie,
+      animationSpec = tween(durationMillis = 420),
+      label = "featured_hero_crossfade",
+    ) { heroMovie ->
+      val topQuality = remember(heroMovie.videoQualities) { bestQualityBadgeLabel(heroMovie) }
       Box(
         modifier = Modifier
-          .fillMaxSize()
-          .background(
-            Brush.verticalGradient(
-              colors = listOf(Color.Transparent, Color(0xCC0D1117), Color(0xF00D1117)),
-            )
-          ),
-      )
-
-      Column(
-        modifier = Modifier
-          .align(Alignment.BottomStart)
-          .padding(18.dp),
+          .fillMaxWidth()
+          .height(224.dp)
+          .clip(RoundedCornerShape(22.dp))
+          .border(1.dp, MoBorderSubtle, RoundedCornerShape(22.dp))
+          .clickable(onClick = onCardClick)
+          .testTag("home_featured_hero"),
       ) {
+        OrbitPosterArtwork(
+          title = heroMovie.title,
+          imageUrl = heroMovie.backdropUrl ?: heroMovie.posterUrl,
+          modifier = Modifier.fillMaxSize(),
+          showCaptionOverlay = false,
+        )
         Box(
           modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(MoOrangePrimary.copy(alpha = 0.22f))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        ) {
-          Text("FEATURED", style = MaterialTheme.typography.labelSmall, color = MoOrangePrimary)
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-          text = movie.title,
-          style = MaterialTheme.typography.headlineMedium,
-          color = MoTextPrimary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-          text = movie.synopsis,
-          style = MaterialTheme.typography.bodySmall,
-          color = MoTextSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "${movie.releaseYear} · ${String.format(Locale.US, "%.1f", movie.ratingOutOfFive)} ★ / 5",
-            style = MaterialTheme.typography.bodySmall,
-            color = MoTextPrimary,
-          )
-          MovieOrbitPrimaryButton(
-            text = if (movie.availability == MovieAvailability.AVAILABLE_IN_CHANNEL) "Watch now" else "View details",
-            onClick = onWatchClick,
-            leadingIcon = {
-              Icon(
-                imageVector = Icons.Filled.PlayArrow,
-                contentDescription = null,
-                tint = MoBackground,
-                modifier = Modifier.size(18.dp),
+            .fillMaxSize()
+            .background(
+              Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color(0xCC0D1117), Color(0xF20D1117)),
               )
-            },
-            modifier = Modifier.height(42.dp),
+            ),
+        )
+
+        Column(
+          modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(18.dp),
+        ) {
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(MoOrangePrimary.copy(alpha = 0.22f))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+              Text("FEATURED", style = MaterialTheme.typography.labelSmall, color = MoOrangePrimary)
+            }
+            if (topQuality != null) {
+              QualityBadgePill(label = topQuality)
+            }
+          }
+          Spacer(modifier = Modifier.height(8.dp))
+          Text(
+            text = heroMovie.title,
+            style = MaterialTheme.typography.headlineMedium,
+            color = MoTextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            text = heroMovie.synopsis,
+            style = MaterialTheme.typography.bodySmall,
+            color = MoTextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Spacer(modifier = Modifier.height(14.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "${heroMovie.releaseYear} · ${String.format(Locale.US, "%.1f", heroMovie.ratingOutOfFive)} ★ / 5",
+              style = MaterialTheme.typography.bodySmall,
+              color = MoTextPrimary,
+            )
+            MovieOrbitPrimaryButton(
+              text = if (heroMovie.availability == MovieAvailability.AVAILABLE_IN_CHANNEL) "Watch now" else "View details",
+              onClick = onWatchClick,
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.Filled.PlayArrow,
+                  contentDescription = null,
+                  tint = MoBackground,
+                  modifier = Modifier.size(18.dp),
+                )
+              },
+              modifier = Modifier.height(44.dp),
+            )
+          }
         }
       }
     }
 
     if (totalCount > 1) {
-      Spacer(modifier = Modifier.height(10.dp))
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      Spacer(modifier = Modifier.height(6.dp))
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
         repeat(totalCount) { idx ->
-          Box(
-            modifier = Modifier
-              .height(5.dp)
-              .width(if (idx == activeIndex) 20.dp else 6.dp)
-              .clip(CircleShape)
-              .background(if (idx == activeIndex) MoOrangePrimary else MoBorderSubtle)
-              .clickable { onSelectIndex(idx) },
+          val dotWidth by animateDpAsState(
+            targetValue = if (idx == activeIndex) 20.dp else 6.dp,
+            animationSpec = tween(durationMillis = 250),
+            label = "hero_dot_width",
           )
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .clickable { onSelectIndex(idx) }
+              .padding(horizontal = 4.dp, vertical = 10.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .height(5.dp)
+                .width(dotWidth)
+                .clip(CircleShape)
+                .background(if (idx == activeIndex) MoOrangePrimary else MoBorderSubtle),
+            )
+          }
         }
       }
     }
@@ -400,17 +436,18 @@ private fun MovieRailSection(
         style = MaterialTheme.typography.labelLarge,
         color = MoOrangePrimary,
         modifier = Modifier
+          .minimumInteractiveComponentSize()
           .clip(RoundedCornerShape(8.dp))
           .clickable(onClick = onSeeAllClick)
-          .padding(horizontal = 6.dp, vertical = 4.dp),
+          .padding(horizontal = 8.dp, vertical = 8.dp),
       )
     }
-    Spacer(modifier = Modifier.height(12.dp))
+    Spacer(modifier = Modifier.height(8.dp))
     LazyRow(
       contentPadding = PaddingValues(horizontal = 20.dp),
       horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      items(movies, key = { it.id }) { movie ->
+      items(movies, key = { it.id }, contentType = { "poster_card" }) { movie ->
         MoviePosterCard(
           movie = movie,
           onClick = { onMovieClick(movie.id) },
@@ -496,7 +533,7 @@ fun MoviesBrowseScreen(
       contentPadding = PaddingValues(horizontal = 20.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      items(genreTabs, key = { it }) { genre ->
+      items(genreTabs, key = { it }, contentType = { "genre_chip" }) { genre ->
         MovieOrbitFilterChip(
           label = genre,
           selected = selectedGenre == genre,
@@ -518,11 +555,13 @@ fun MoviesBrowseScreen(
         listOf(MovieSortOption.POPULAR, MovieSortOption.TOP_RATED, MovieSortOption.LATEST).forEach { sort ->
           val active = selectedSort == sort
           Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
+              .minimumInteractiveComponentSize()
               .clip(CircleShape)
               .background(if (active) MoSurfaceSecondary else Color.Transparent)
               .clickable { selectedSort = sort }
-              .padding(horizontal = 14.dp, vertical = 7.dp),
+              .padding(horizontal = 14.dp, vertical = 8.dp),
           ) {
             Text(
               text = sort.label,
@@ -578,7 +617,7 @@ fun MoviesBrowseScreen(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
           ) {
-            items(filteredMovies, key = { it.id }) { movie ->
+            items(filteredMovies, key = { it.id }, contentType = { "poster_card" }) { movie ->
               MoviePosterCard(
                 movie = movie,
                 onClick = { onMovieClick(movie.id) },

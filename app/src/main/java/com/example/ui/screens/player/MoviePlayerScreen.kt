@@ -686,7 +686,9 @@ fun MoviePlayerScreen(
                   val currentB = win?.attributes?.screenBrightness ?: 0.5f
                   val curSafe = if (currentB < 0f) 0.5f else currentB
                   val nextB = (curSafe + delta).coerceIn(0.01f, 1.0f)
-                  win?.attributes = win?.attributes?.apply { screenBrightness = nextB }
+                  win?.let { w ->
+                    w.attributes = w.attributes.apply { screenBrightness = nextB }
+                  }
                   gestureHudType = GestureHudType.BRIGHTNESS
                   gestureHudProgress = nextB
                   gestureHudValue = "${(nextB * 100).toInt()}%"
@@ -1040,8 +1042,8 @@ fun MoviePlayerScreen(
                   if (activeQualityList.size > 1) MoOrangePrimary else MoBorderSubtle,
                 ),
                 modifier = Modifier
-                  .height(42.dp)
                   .minimumInteractiveComponentSize()
+                  .height(42.dp)
                   .testTag("player_quality_button"),
               ) {
                 Box(

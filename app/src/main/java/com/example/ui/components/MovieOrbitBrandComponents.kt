@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.model.Movie
 import com.example.model.MovieAvailability
@@ -167,8 +168,8 @@ fun MovieOrbitBrandTopBar(
             color = if (activeDownloadsCount > 0) MoOrangePrimary else MoBorderSubtle,
           ),
           modifier = Modifier
-            .size(44.dp)
             .minimumInteractiveComponentSize()
+            .size(44.dp)
             .testTag("top_bar_downloads_button"),
         ) {
           Box(contentAlignment = Alignment.Center) {
@@ -199,8 +200,8 @@ fun MovieOrbitBrandTopBar(
         color = MoSurfaceRaised,
         border = BorderStroke(1.dp, if (searchHighlighted) MoOrangePrimary else MoBorderSubtle),
         modifier = Modifier
-          .size(44.dp)
           .minimumInteractiveComponentSize()
+          .size(44.dp)
           .testTag("top_bar_search_button"),
       ) {
         Box(contentAlignment = Alignment.Center) {
@@ -244,8 +245,8 @@ fun SubScreenTopBar(
         color = MoSurfaceRaised,
         border = BorderStroke(1.dp, MoBorderSubtle),
         modifier = Modifier
-          .size(44.dp)
           .minimumInteractiveComponentSize()
+          .size(44.dp)
           .testTag("back_button"),
       ) {
         Box(contentAlignment = Alignment.Center) {
@@ -521,7 +522,11 @@ fun OrbitPosterArtwork(
       val imageRequest = remember(imageUrl) {
         ImageRequest.Builder(context)
           .data(imageUrl)
-          .crossfade(true)
+          .memoryCacheKey(imageUrl)
+          .diskCacheKey(imageUrl)
+          .precision(Precision.INEXACT)
+          .allowHardware(true)
+          .crossfade(180)
           .build()
       }
       AsyncImage(
@@ -628,22 +633,37 @@ fun MoviePosterCard(
         imageUrl = movie.posterUrl,
         modifier = Modifier.fillMaxSize(),
       )
-      Surface(
-        onClick = onFavoriteToggle,
-        shape = CircleShape,
-        color = Color(0xCC171D26),
+      val topQuality = remember(movie.videoQualities) { bestQualityBadgeLabel(movie) }
+      if (topQuality != null) {
+        QualityBadgePill(
+          label = topQuality,
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(8.dp),
+        )
+      }
+      Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
           .align(Alignment.TopEnd)
-          .padding(8.dp)
-          .size(34.dp),
+          .size(48.dp)
+          .clip(CircleShape)
+          .clickable(onClick = onFavoriteToggle),
       ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(
-            imageVector = if (movie.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-            contentDescription = if (movie.isFavorite) "Remove from favorites" else "Add to favorites",
-            tint = if (movie.isFavorite) MoOrangePrimary else MoTextPrimary,
-            modifier = Modifier.size(18.dp),
-          )
+        Surface(
+          shape = CircleShape,
+          color = Color(0xCC171D26),
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+          modifier = Modifier.size(34.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = if (movie.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+              contentDescription = if (movie.isFavorite) "Remove from favorites" else "Add to favorites",
+              tint = if (movie.isFavorite) MoOrangePrimary else MoTextPrimary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
         }
       }
     }
@@ -670,11 +690,58 @@ fun MoviePosterCard(
         modifier = Modifier.size(13.dp),
       )
       Text(
-        text = " / 5",
+        text = " · ${movie.releaseYear}",
         style = MaterialTheme.typography.bodySmall,
         color = MoTextMuted,
       )
     }
+  }
+}
+
+fun bestQualityBadgeLabel(movie: Movie): String? {
+  if (movie.videoQualities.isEmpty()) return null
+  fun rank(label: String): Int {
+    val l = label.lowercase(Locale.US)
+    return when {
+      "4k" in l || "2160" in l -> 5
+      "1440" in l || "2k" in l -> 4
+      "1080" in l -> 3
+      "720" in l -> 2
+      "480" in l -> 1
+      else -> 0
+    }
+  }
+  val best = movie.videoQualities.maxByOrNull { rank(it.qualityLabel) }?.qualityLabel?.trim().orEmpty()
+  if (best.isEmpty()) return null
+  return when {
+    "2160" in best || best.equals("4K", ignoreCase = true) -> "4K"
+    else -> best
+  }
+}
+
+@Composable
+fun QualityBadgePill(label: String, modifier: Modifier = Modifier) {
+  val isUltraHd = label.equals("4K", ignoreCase = true) || label.contains("2160")
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(6.dp))
+      .background(if (isUltraHd) MoOrangePrimary.copy(alpha = 0.9f) else Color(0xCC0D1117))
+      .border(
+        width = 0.75.dp,
+        color = if (isUltraHd) MoOrangePrimary else Color.White.copy(alpha = 0.22f),
+        shape = RoundedCornerShape(6.dp),
+      )
+      .padding(horizontal = 6.dp, vertical = 2.dp),
+  ) {
+    Text(
+      text = label.uppercase(Locale.US),
+      style = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.4.sp,
+      ),
+      color = if (isUltraHd) MoBackground else MoTextPrimary,
+    )
   }
 }
 
