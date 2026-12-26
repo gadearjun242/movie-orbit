@@ -66,7 +66,11 @@ interface MovieOrbitApiService {
   suspend fun getRecommendations(): Response<MoviesListResponseDto>
 
   @GET("movies/{id}/download-manifest")
-  suspend fun getDownloadManifest(@Path("id") movieId: String): Response<DownloadManifestDto>
+  suspend fun getDownloadManifest(
+    @Path("id") movieId: String,
+    @Query("quality") quality: String? = null,
+    @Query("assetId") assetId: String? = null,
+  ): Response<DownloadManifestDto>
 
   @PUT("favorites/{movieId}")
   suspend fun addFavorite(@Path("movieId") movieId: String): Response<Map<String, Any>>

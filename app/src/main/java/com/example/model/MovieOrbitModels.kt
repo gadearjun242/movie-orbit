@@ -15,6 +15,18 @@ data class CastMember(
   val profileUrl: String? = null,
 )
 
+data class VideoQualityOption(
+  val assetId: String,
+  val qualityLabel: String,
+  val fileName: String = "",
+  val fileSizeBytes: Long = 0L,
+  val durationSeconds: Int = 0,
+  val codec: String = "",
+  val isDefault: Boolean = false,
+  val telegramChannelId: String? = null,
+  val deliveredMessageId: Long? = null,
+)
+
 data class Movie(
   val id: String,
   val title: String,
@@ -38,6 +50,7 @@ data class Movie(
   val director: String = "",
   val telegramChannelId: String? = null,
   val deliveredMessageId: Long? = null,
+  val videoQualities: List<VideoQualityOption> = emptyList(),
 )
 
 data class WatchHistoryEntry(

@@ -133,11 +133,13 @@ class TdlibStreamingDataSource(
         )
       }
     } catch (io: IOException) {
+      if (closed.get() || Thread.currentThread().isInterrupted) return C.RESULT_END_OF_INPUT
       throw io
     } catch (t: Throwable) {
+      if (closed.get() || Thread.currentThread().isInterrupted) return C.RESULT_END_OF_INPUT
       throw IOException(t.message ?: "TDLib read interrupted", t)
     }
-    if (slice.isEmpty()) {
+    if (slice.isEmpty() || closed.get()) {
       return C.RESULT_END_OF_INPUT
     }
 

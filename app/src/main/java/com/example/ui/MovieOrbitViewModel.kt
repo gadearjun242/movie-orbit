@@ -113,6 +113,12 @@ class MovieOrbitViewModel(
   private val _activePairingNonce = MutableStateFlow<String?>(null)
   val activePairingNonce: StateFlow<String?> = _activePairingNonce.asStateFlow()
 
+  private val _isSettingUpChannel = MutableStateFlow(false)
+  val isSettingUpChannel: StateFlow<Boolean> = _isSettingUpChannel.asStateFlow()
+
+  private val _channelSetupError = MutableStateFlow<String?>(null)
+  val channelSetupError: StateFlow<String?> = _channelSetupError.asStateFlow()
+
   private val _searchFilterState = MutableStateFlow(SearchFilterState())
   val searchFilterState: StateFlow<SearchFilterState> = _searchFilterState.asStateFlow()
 
@@ -148,8 +154,15 @@ class MovieOrbitViewModel(
   init {
     viewModelScope.launch {
       tdlibAuthStage.collect { stage ->
-        if (stage is TdlibAuthStage.Ready && phoneLoginFlowActive && !userProfile.value.isSignedIn) {
-          finishPhoneTdlibSignIn()
+        if (stage is TdlibAuthStage.Ready && phoneLoginFlowActive) {
+          if (userProfile.value.isSignedIn) {
+            phoneLoginFlowActive = false
+            _isPhoneAuthInProgress.value = false
+            _telegramAuthState.value = TelegramAuthUiState.CONNECTED
+            _authCompletedEvent.tryEmit(Unit)
+          } else {
+            finishPhoneTdlibSignIn()
+          }
         } else if (stage is TdlibAuthStage.Error && phoneLoginFlowActive) {
           _isPhoneAuthInProgress.value = false
         }
@@ -222,40 +235,7 @@ class MovieOrbitViewModel(
   }
 
   fun startTelegramSignIn() {
-    authPollingJob?.cancel()
-    phoneLoginFlowActive = false
-    _isPhoneAuthInProgress.value = false
-    viewModelScope.launch {
-      _telegramAuthState.value = TelegramAuthUiState.LOADING
-      _authWaitingMessage.value = "Opening Telegram bot..."
-      val url = sessionStore.apiBaseUrl.first()
-      val status = repository.checkBackendCapabilities(url)
-      if (!status.isBackendReachable || !status.isTelegramConfigured) {
-        _telegramAuthState.value = TelegramAuthUiState.FAILED
-        _snackbarMessages.tryEmit(
-          if (!status.isBackendReachable) {
-            "Unable to reach MovieOrbit services. Check your connection or server settings."
-          } else {
-            "Telegram sign-in is not ready yet. Please try again shortly."
-          }
-        )
-        return@launch
-      }
-
-      val challenge = repository.startTelegramAuthChallenge()
-      if (challenge == null || challenge.telegramDeepLink.isBlank()) {
-        _telegramAuthState.value = TelegramAuthUiState.FAILED
-        _snackbarMessages.tryEmit("Could not start Telegram sign-in. Please try again.")
-      } else {
-        _activeAuthNonce.value = challenge.stateNonce
-        _activeAuthBotUsername.value = challenge.botUsername
-        _activeAuthDeepLink.value = challenge.telegramDeepLink
-        _authWaitingMessage.value =
-          "Tap Start in ${challenge.botUsername}, then tap Return to MovieOrbit or switch back here."
-        _pendingExternalUri.tryEmit(challenge.telegramDeepLink)
-        beginAuthStatusPolling(challenge.stateNonce)
-      }
-    }
+    startPhoneCodeSignIn()
   }
 
   private fun beginAuthStatusPolling(nonce: String) {
@@ -283,8 +263,8 @@ class MovieOrbitViewModel(
         _activeAuthNonce.value = null
         activePhoneLoginNonce = null
         _telegramAuthState.value = TelegramAuthUiState.CONNECTED
-        repository.syncCatalogueAndAccount()
         _authCompletedEvent.tryEmit(Unit)
+        viewModelScope.launch { repository.syncCatalogueAndAccount() }
         true
       }
       MovieOrbitRepository.AuthStatusPollResult.Expired,
@@ -315,7 +295,7 @@ class MovieOrbitViewModel(
       val matched = pollSingleLoginCheck(nonce)
       if (!matched && _telegramAuthState.value == TelegramAuthUiState.LOADING) {
         _authWaitingMessage.value =
-          "Still waiting for Start confirmation in ${_activeAuthBotUsername.value.ifBlank { "Telegram" }}. Make sure you tapped Start in the bot chat."
+          "Still confirming your direct Telegram session. Please wait a moment and tap Check now."
       }
     }
   }
@@ -338,29 +318,59 @@ class MovieOrbitViewModel(
     _telegramAuthState.value = TelegramAuthUiState.CANCELLED
   }
 
+  fun advanceOrRetryTelegramReady() {
+    if (userProfile.value.isSignedIn && tdlibAuthStage.value is TdlibAuthStage.Ready) {
+      phoneLoginFlowActive = false
+      _isPhoneAuthInProgress.value = false
+      _telegramAuthState.value = TelegramAuthUiState.CONNECTED
+      _authCompletedEvent.tryEmit(Unit)
+      viewModelScope.launch { repository.syncCatalogueAndAccount() }
+      return
+    }
+    if (tdlibAuthStage.value is TdlibAuthStage.Ready && activePhoneLoginNonce != null && activePhoneLoginBot != null) {
+      viewModelScope.launch { finishPhoneTdlibSignIn() }
+      return
+    }
+    startPhoneCodeSignIn()
+  }
+
   fun startPhoneCodeSignIn() {
-    if (_isPhoneAuthInProgress.value || (phoneLoginFlowActive && activePhoneLoginNonce != null)) return
+    if (_isPhoneAuthInProgress.value) return
+    val stage = tdlibAuthStage.value
+    if (userProfile.value.isSignedIn && stage is TdlibAuthStage.Ready) {
+      phoneLoginFlowActive = false
+      _telegramAuthState.value = TelegramAuthUiState.CONNECTED
+      _authCompletedEvent.tryEmit(Unit)
+      viewModelScope.launch { repository.syncCatalogueAndAccount() }
+      return
+    }
+    if (phoneLoginFlowActive && activePhoneLoginNonce != null &&
+      stage !is TdlibAuthStage.Uninitialized &&
+      stage !is TdlibAuthStage.Error
+    ) {
+      return
+    }
     authPollingJob?.cancel()
     viewModelScope.launch {
       _isPhoneAuthInProgress.value = true
-      val url = sessionStore.apiBaseUrl.first()
-      val status = repository.checkBackendCapabilities(url)
-      if (!status.isBackendReachable) {
+      try {
+        val challenge = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+          repository.startPhoneTelegramAuthChallenge()
+        }
+        if (challenge == null) {
+          _telegramAuthState.value = TelegramAuthUiState.FAILED
+          _snackbarMessages.tryEmit("Unable to connect right now. Check your internet and tap Try again.")
+          return@launch
+        }
+        activePhoneLoginNonce = challenge.stateNonce
+        activePhoneLoginBot = challenge.botUsername
+        phoneLoginFlowActive = true
+        _telegramAuthState.value = TelegramAuthUiState.DEFAULT
+        if (tdlibAuthStage.value is TdlibAuthStage.Ready) {
+          finishPhoneTdlibSignIn()
+        }
+      } finally {
         _isPhoneAuthInProgress.value = false
-        _snackbarMessages.tryEmit("Unable to reach MovieOrbit services. Check your internet connection.")
-        return@launch
-      }
-      val challenge = repository.startPhoneTelegramAuthChallenge()
-      if (challenge == null) {
-        _isPhoneAuthInProgress.value = false
-        _snackbarMessages.tryEmit("Phone & Telegram code sign-in is not configured on this server.")
-        return@launch
-      }
-      activePhoneLoginNonce = challenge.stateNonce
-      activePhoneLoginBot = challenge.botUsername
-      phoneLoginFlowActive = true
-      if (tdlibAuthStage.value is TdlibAuthStage.Ready) {
-        finishPhoneTdlibSignIn()
       }
     }
   }
@@ -370,20 +380,20 @@ class MovieOrbitViewModel(
     val bot = activePhoneLoginBot ?: return
     phoneLoginFlowActive = false
     _telegramAuthState.value = TelegramAuthUiState.LOADING
-    _authWaitingMessage.value = "Verifying Telegram session with MovieOrbit..."
+    _authWaitingMessage.value = "Setting up your movie space..."
     val ok = repository.completePhoneTdlibChallenge(nonce, bot)
     _isPhoneAuthInProgress.value = false
     if (ok) {
       _activeAuthNonce.value = null
       activePhoneLoginNonce = null
       _telegramAuthState.value = TelegramAuthUiState.CONNECTED
-      repository.syncCatalogueAndAccount()
       _authCompletedEvent.tryEmit(Unit)
+      viewModelScope.launch { repository.syncCatalogueAndAccount() }
     } else {
       _activeAuthNonce.value = nonce
       _activeAuthBotUsername.value = bot
       _telegramAuthState.value = TelegramAuthUiState.FAILED
-      _snackbarMessages.tryEmit("Phone verification succeeded, but MovieOrbit login confirmation timed out. Tap Check Now or retry.")
+      _snackbarMessages.tryEmit("Couldn't finish confirmation right now. Tap Try again.")
     }
   }
 
@@ -506,11 +516,22 @@ class MovieOrbitViewModel(
 
   fun startTdlibQrAuth() {
     viewModelScope.launch {
-      if (tdlibAuthStage.value is TdlibAuthStage.Uninitialized) {
+      if (!userProfile.value.isSignedIn && activePhoneLoginNonce == null) {
+        val url = sessionStore.apiBaseUrl.first()
+        val status = repository.checkBackendCapabilities(url)
+        if (status.isBackendReachable) {
+          val challenge = repository.startPhoneTelegramAuthChallenge()
+          if (challenge != null) {
+            activePhoneLoginNonce = challenge.stateNonce
+            activePhoneLoginBot = challenge.botUsername
+            phoneLoginFlowActive = true
+          }
+        }
+      } else if (tdlibAuthStage.value is TdlibAuthStage.Uninitialized) {
         repository.ensureTdlibInitialized()
       }
       repository.tdlibHost.requestQrAuthentication().onFailure { err ->
-        _snackbarMessages.tryEmit(err.message ?: "Unable to open Telegram QR approval.")
+        _snackbarMessages.tryEmit(err.message ?: "Unable to open Telegram approval.")
       }
     }
   }
@@ -540,15 +561,21 @@ class MovieOrbitViewModel(
   }
 
   fun createAndPairChannelViaTdlib(onPaired: () -> Unit = {}) {
+    if (_isSettingUpChannel.value) return
     viewModelScope.launch {
+      _isSettingUpChannel.value = true
+      _channelSetupError.value = null
       val result = repository.autoCreateAndPairPersonalChannelViaTdlib()
+      _isSettingUpChannel.value = false
       result.onSuccess {
         _activePairingNonce.value = null
         sessionStore.markSetupCompleted(true)
-        _snackbarMessages.tryEmit("Personal channel created and connected.")
         onPaired()
       }.onFailure { err ->
-        _snackbarMessages.tryEmit(err.message ?: "Could not create your personal channel right now.")
+        val friendly = err.message?.takeIf { it.isNotBlank() && !it.contains("TDLib", ignoreCase = true) }
+          ?: "We couldn't finish setup just now. Please try again."
+        _channelSetupError.value = friendly
+        _snackbarMessages.tryEmit(friendly)
       }
     }
   }
@@ -744,11 +771,12 @@ class MovieOrbitViewModel(
     }
   }
 
-  suspend fun resolvePlaybackSource(movieId: String): MovieOrbitRepository.PlaybackSourceInfo =
-    repository.resolvePlaybackSource(movieId)
-
-  suspend fun resolveHttpFallbackSource(movieId: String): MovieOrbitRepository.PlaybackSourceInfo =
-    repository.resolveHttpFallbackSource(movieId)
+  suspend fun resolvePlaybackSource(
+    movieId: String,
+    preferredQuality: String? = null,
+    preferredAssetId: String? = null,
+  ): MovieOrbitRepository.PlaybackSourceInfo =
+    repository.resolvePlaybackSource(movieId, preferredQuality, preferredAssetId)
 
   suspend fun loadInitialProgressMs(movieId: String): Long =
     repository.findWatchProgress(movieId)?.watchedPositionMs ?: 0L

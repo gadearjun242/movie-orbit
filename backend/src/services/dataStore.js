@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { ApiError } from '../middleware/errorHandler.js';
 import { Models } from '../models/schemas.js';
 import { randomTokenId } from '../security/tokens.js';
+import { sortAssetsByQuality } from '../utils/videoQuality.js';
 
 function assertMongoReady() {
   if (mongoose.connection.readyState !== 1) {
@@ -225,9 +226,40 @@ export function createMongoStore() {
       const res = await Models.MovieAsset.deleteOne({ publicId });
       return res.deletedCount > 0;
     },
+    async findAssetById(publicId) {
+      assertMongoReady();
+      return toPlain(await Models.MovieAsset.findOne({ publicId }));
+    },
+    async findAssetsForMovie(movieId) {
+      assertMongoReady();
+      const rows = (await Models.MovieAsset.find({ movieId })).map(toPlain);
+      return sortAssetsByQuality(rows);
+    },
     async findAssetForMovie(movieId) {
       assertMongoReady();
-      return toPlain(await Models.MovieAsset.findOne({ movieId }));
+      const rows = (await Models.MovieAsset.find({ movieId })).map(toPlain);
+      return sortAssetsByQuality(rows)[0] || null;
+    },
+    async setDefaultMovieAsset(movieId, assetId) {
+      assertMongoReady();
+      await Models.MovieAsset.updateMany({ movieId }, { $set: { isDefault: false } });
+      return toPlain(
+        await Models.MovieAsset.findOneAndUpdate(
+          { publicId: assetId, movieId },
+          { $set: { isDefault: true, matchStatus: 'LINKED' } },
+          { new: true }
+        )
+      );
+    },
+    async unlinkMovieAsset(publicId) {
+      assertMongoReady();
+      return toPlain(
+        await Models.MovieAsset.findOneAndUpdate(
+          { publicId },
+          { $set: { movieId: '', matchStatus: 'UNMATCHED', isDefault: false } },
+          { new: true }
+        )
+      );
     },
     async listUserDeliveries(userId) {
       assertMongoReady();
@@ -669,8 +701,37 @@ export function createMemoryStore() {
       state.assets = state.assets.filter((a) => a.publicId !== publicId);
       return state.assets.length < before;
     },
+    async findAssetById(publicId) {
+      const found = state.assets.find((a) => a.publicId === publicId);
+      return found ? { ...found } : null;
+    },
+    async findAssetsForMovie(movieId) {
+      return sortAssetsByQuality(state.assets.filter((a) => a.movieId === movieId).map((a) => ({ ...a })));
+    },
     async findAssetForMovie(movieId) {
-      return state.assets.find((a) => a.movieId === movieId) || null;
+      const rows = sortAssetsByQuality(state.assets.filter((a) => a.movieId === movieId));
+      return rows[0] ? { ...rows[0] } : null;
+    },
+    async setDefaultMovieAsset(movieId, assetId) {
+      let target = null;
+      state.assets.forEach((a) => {
+        if (a.movieId === movieId) {
+          a.isDefault = a.publicId === assetId;
+          if (a.isDefault) {
+            a.matchStatus = 'LINKED';
+            target = { ...a };
+          }
+        }
+      });
+      return target;
+    },
+    async unlinkMovieAsset(publicId) {
+      const found = state.assets.find((a) => a.publicId === publicId);
+      if (!found) return null;
+      found.movieId = '';
+      found.matchStatus = 'UNMATCHED';
+      found.isDefault = false;
+      return { ...found };
     },
     async listUserDeliveries(userId) {
       return state.deliveries.filter((d) => d.userId === userId);

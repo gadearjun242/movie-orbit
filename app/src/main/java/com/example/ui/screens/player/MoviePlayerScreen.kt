@@ -62,6 +62,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -160,8 +161,7 @@ private fun Context.findActivity(): Activity? {
 fun MoviePlayerScreen(
   movie: Movie?,
   activeAds: List<AdCampaignDto>,
-  resolveSource: suspend (String) -> MovieOrbitRepository.PlaybackSourceInfo,
-  resolveHttpFallback: (suspend (String) -> MovieOrbitRepository.PlaybackSourceInfo)? = null,
+  resolveSource: suspend (String, String?, String?) -> MovieOrbitRepository.PlaybackSourceInfo,
   loadInitialProgressMs: suspend (String) -> Long,
   loadAdSessionState: suspend (String, String) -> AdSessionState,
   saveAdSessionState: suspend (AdSessionState) -> Unit,
@@ -169,6 +169,7 @@ fun MoviePlayerScreen(
   onAnalyticsEvent: (eventType: String, movieId: String, sessionId: String, watchedMs: Long, completionPct: Int) -> Unit,
   onAdEvent: (campaignId: String, eventType: String, movieId: String, sessionId: String, slotIndex: Int) -> Unit,
   onSetupDirectStreamingClick: () -> Unit = {},
+  onSetupPersonalChannelClick: () -> Unit = {},
   onClose: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -205,6 +206,9 @@ fun MoviePlayerScreen(
   var isMuted by remember { mutableStateOf(false) }
   var subtitlesEnabled by remember { mutableStateOf(true) }
   var showTrackDialog by remember { mutableStateOf(false) }
+  var showQualityDialog by remember { mutableStateOf(false) }
+  var requestedQuality by remember(movie?.id) { mutableStateOf<String?>(null) }
+  var requestedAssetId by remember(movie?.id) { mutableStateOf<String?>(null) }
   var currentPositionMs by remember(movie?.id) { mutableLongStateOf(0L) }
   var totalDurationMs by remember(movie?.id) {
     mutableLongStateOf((movie?.runtimeMinutes ?: 0).toLong() * 60_000L)
@@ -215,8 +219,6 @@ fun MoviePlayerScreen(
   var hasVideoFramesReady by remember(movie?.id) { mutableStateOf(false) }
   var viewLogged by remember(movie?.id) { mutableStateOf(false) }
   var errorMessage by remember(movie?.id) { mutableStateOf<String?>(null) }
-  var triedHttpFallback by remember(movie?.id) { mutableStateOf(false) }
-  var needsHttpFallback by remember(movie?.id) { mutableStateOf(false) }
   var sourceAttemptTick by remember(movie?.id) { mutableIntStateOf(0) }
   var autoRetryCount by remember(movie?.id) { mutableIntStateOf(0) }
   var needsTransientRetry by remember(movie?.id) { mutableStateOf(false) }
@@ -326,25 +328,28 @@ fun MoviePlayerScreen(
     }
   }
 
-  // Load source (re-resolves on Retry), resume position, and ad state
-  LaunchedEffect(movie?.id, sourceAttemptTick) {
+  // Load source (re-resolves on Retry or quality switch), resume position, and ad state
+  LaunchedEffect(movie?.id, sourceAttemptTick, requestedQuality, requestedAssetId) {
     if (movie == null) return@LaunchedEffect
     playbackSource = null
     errorMessage = null
-    triedHttpFallback = false
-    needsHttpFallback = false
     autoRetryCount = 0
     needsTransientRetry = false
     playerMode = PlayerPreviewMode.BUFFERING
 
-    if (sourceAttemptTick == 0) {
+    if (sourceAttemptTick == 0 && requestedQuality == null && requestedAssetId == null) {
       val savedMs = loadInitialProgressMs(movie.id)
       if (currentPositionMs == 0L) {
         currentPositionMs = savedMs
       }
       adState = loadAdSessionState(movie.id, sessionId)
     }
-    playbackSource = resolveSource(movie.id)
+    val resolved = resolveSource(movie.id, requestedQuality, requestedAssetId)
+    playbackSource = resolved
+    if (resolved.uri == null) {
+      errorMessage = resolved.errorMessage ?: "Unable to start direct Telegram playback on this device."
+      playerMode = PlayerPreviewMode.ERROR
+    }
   }
 
   val playerPair = remember(movie?.id) {
@@ -399,22 +404,17 @@ fun MoviePlayerScreen(
 
       override fun onPlayerError(error: PlaybackException) {
         val currentSrc = playbackSource
-        val maxRetries = if (currentSrc?.isTdlibDirect == true) 1 else 2
+        val maxRetries = 2
         val isRecoverableIo = error.errorCode != PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
-        if (isRecoverableIo && autoRetryCount < maxRetries) {
+        if (currentSrc?.uri != null && isRecoverableIo && autoRetryCount < maxRetries) {
           autoRetryCount += 1
           needsTransientRetry = true
           playerMode = PlayerPreviewMode.BUFFERING
-        } else if (currentSrc?.isTdlibDirect == true && !triedHttpFallback && resolveHttpFallback != null) {
-          triedHttpFallback = true
-          autoRetryCount = 0
-          needsHttpFallback = true
-          playerMode = PlayerPreviewMode.BUFFERING
         } else {
-          errorMessage = if (currentSrc?.requiresTdlibAuth == true && currentSrc.isTdlibDirect.not()) {
-            "Full movies over 20 MB require Direct Telegram Streaming on this device."
+          errorMessage = if (currentSrc?.blockReason == MovieOrbitRepository.PlaybackBlockReason.DIRECT_TELEGRAM_AUTH_REQUIRED) {
+            "Connect your Telegram account directly on this device to stream videos."
           } else {
-            "Stream interrupted. Check your connection and try again."
+            "Direct Telegram stream interrupted. Check your connection and try again."
           }
           playerMode = PlayerPreviewMode.ERROR
         }
@@ -437,7 +437,7 @@ fun MoviePlayerScreen(
     }
   }
 
-  // Short automatic retry for transient network / TDLib slice glitches
+  // Short automatic retry for transient TDLib slice / connection glitches
   LaunchedEffect(needsTransientRetry) {
     if (needsTransientRetry) {
       delay(900L)
@@ -450,20 +450,12 @@ fun MoviePlayerScreen(
     }
   }
 
-  // Automatic HTTP Byte-Range fallback if TDLib direct stream hits Chat not found / error
-  LaunchedEffect(needsHttpFallback) {
-    val m = movie ?: return@LaunchedEffect
-    if (needsHttpFallback && resolveHttpFallback != null) {
-      needsHttpFallback = false
-      playbackSource = resolveHttpFallback(m.id)
-    }
-  }
-
   // Prepare movie URI once resolved (re-triggers cleanly on Retry because playbackSource resets to null first)
   LaunchedEffect(playbackSource) {
     val src = playbackSource ?: return@LaunchedEffect
+    val streamUri = src.uri ?: return@LaunchedEffect
     autoRetryCount = 0
-    Media3PlaybackManager.prepareUri(exoPlayer, src.uri, currentPositionMs)
+    Media3PlaybackManager.prepareUri(exoPlayer, streamUri, currentPositionMs)
     val preDecision = adState?.let {
       AdPlaybackScheduler.nextBreakToShow(
         contentPositionMs = 0L,
@@ -587,9 +579,9 @@ fun MoviePlayerScreen(
 
   val title = movie?.title ?: "Movie Player"
   val subtitle = when {
-    playbackSource?.isOfflineFile == true -> "${movie?.releaseYear ?: ""} · Downloaded for Offline"
-    playbackSource?.isTdlibDirect == true -> "${movie?.releaseYear ?: ""} · Direct Channel Stream"
-    movie != null -> "${movie.releaseYear} · Personal Channel Stream"
+    playbackSource?.isOfflineFile == true -> "${movie?.releaseYear ?: ""} · Offline on Device"
+    playbackSource?.isTdlibDirect == true -> "${movie?.releaseYear ?: ""} · Direct from Your Telegram"
+    movie != null -> "${movie.releaseYear} · Direct Telegram Stream"
     else -> "No video source loaded"
   }
 
@@ -860,19 +852,44 @@ fun MoviePlayerScreen(
             textAlign = TextAlign.Center,
           )
           Spacer(modifier = Modifier.height(14.dp))
-          MovieOrbitPrimaryButton(
-            text = "Retry",
-            onClick = { sourceAttemptTick += 1 },
-            leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null, tint = MoBackground, modifier = Modifier.size(16.dp)) },
-            modifier = Modifier.testTag("player_retry_button"),
-          )
-          if (playbackSource?.requiresTdlibAuth == true && playbackSource?.isTdlibDirect == false) {
-            Spacer(modifier = Modifier.height(10.dp))
-            MovieOrbitSecondaryButton(
-              text = "Enable Direct Streaming",
-              onClick = onSetupDirectStreamingClick,
-              modifier = Modifier.testTag("player_enable_direct_streaming_button"),
-            )
+          val blockReason = playbackSource?.blockReason ?: MovieOrbitRepository.PlaybackBlockReason.NONE
+          when (blockReason) {
+            MovieOrbitRepository.PlaybackBlockReason.DIRECT_TELEGRAM_AUTH_REQUIRED -> {
+              MovieOrbitPrimaryButton(
+                text = "Connect Telegram Account",
+                onClick = onSetupDirectStreamingClick,
+                modifier = Modifier.testTag("player_enable_direct_streaming_button"),
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              MovieOrbitSecondaryButton(
+                text = "Retry",
+                onClick = { sourceAttemptTick += 1 },
+                leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null, tint = MoTextPrimary, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.testTag("player_retry_button"),
+              )
+            }
+            MovieOrbitRepository.PlaybackBlockReason.CHANNEL_SETUP_REQUIRED -> {
+              MovieOrbitPrimaryButton(
+                text = "Set Up Personal Channel",
+                onClick = onSetupPersonalChannelClick,
+                modifier = Modifier.testTag("player_setup_channel_button"),
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              MovieOrbitSecondaryButton(
+                text = "Retry",
+                onClick = { sourceAttemptTick += 1 },
+                leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null, tint = MoTextPrimary, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.testTag("player_retry_button"),
+              )
+            }
+            else -> {
+              MovieOrbitPrimaryButton(
+                text = "Retry",
+                onClick = { sourceAttemptTick += 1 },
+                leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null, tint = MoBackground, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.testTag("player_retry_button"),
+              )
+            }
           }
         }
       }
@@ -1000,6 +1017,44 @@ fun MoviePlayerScreen(
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.AspectRatio, contentDescription = "Aspect Ratio", tint = MoTextPrimary, modifier = Modifier.size(18.dp))
+              }
+            }
+
+            val activeQualityList = playbackSource?.availableQualities?.ifEmpty { movie?.videoQualities.orEmpty() }
+              ?: movie?.videoQualities.orEmpty()
+            val activeQualityLabel = playbackSource?.selectedQualityLabel?.ifBlank {
+              activeQualityList.firstOrNull { it.isDefault }?.qualityLabel
+                ?: activeQualityList.firstOrNull()?.qualityLabel
+                ?: ""
+            }.orEmpty()
+            if (activeQualityList.isNotEmpty()) {
+              Surface(
+                onClick = {
+                  controlsInteractionTick++
+                  showQualityDialog = true
+                },
+                shape = RoundedCornerShape(21.dp),
+                color = if (activeQualityList.size > 1) MoOrangePrimary.copy(alpha = 0.22f) else Color(0xAA171D26),
+                border = BorderStroke(
+                  1.dp,
+                  if (activeQualityList.size > 1) MoOrangePrimary else MoBorderSubtle,
+                ),
+                modifier = Modifier
+                  .height(42.dp)
+                  .minimumInteractiveComponentSize()
+                  .testTag("player_quality_button"),
+              ) {
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier.padding(horizontal = 11.dp),
+                ) {
+                  Text(
+                    text = activeQualityLabel.ifBlank { "HD" },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = MoOrangePrimary,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
               }
             }
 
@@ -1315,6 +1370,116 @@ fun MoviePlayerScreen(
             text = "Done",
             onClick = {
               showTrackDialog = false
+              controlsInteractionTick++
+            },
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      }
+    }
+  }
+
+  // 7. VIDEO QUALITY SELECTION DIALOG
+  if (showQualityDialog) {
+    val qualityList = playbackSource?.availableQualities?.ifEmpty { movie?.videoQualities.orEmpty() }
+      ?: movie?.videoQualities.orEmpty()
+    val currentAssetId = playbackSource?.selectedAssetId.orEmpty()
+    val currentQualityLabel = playbackSource?.selectedQualityLabel.orEmpty()
+    Dialog(onDismissRequest = {
+      showQualityDialog = false
+      controlsInteractionTick++
+    }) {
+      Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MoSurfaceRaised,
+        border = BorderStroke(1.dp, MoBorderSubtle),
+      ) {
+        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text("Video Quality", style = MaterialTheme.typography.headlineSmall, color = MoTextPrimary)
+          Text(
+            text = "Switching keeps your current playback position.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MoTextSecondary,
+          )
+          qualityList.forEach { variant ->
+            val isSelected = if (currentAssetId.isNotBlank()) {
+              variant.assetId == currentAssetId
+            } else {
+              variant.qualityLabel.equals(currentQualityLabel, ignoreCase = true) ||
+                (currentQualityLabel.isBlank() && variant.isDefault)
+            }
+            val sizeText = when {
+              variant.fileSizeBytes >= 1024L * 1024L * 1024L ->
+                String.format(Locale.US, "%.2f GB", variant.fileSizeBytes / (1024.0 * 1024.0 * 1024.0))
+              variant.fileSizeBytes >= 1024L * 1024L ->
+                "${variant.fileSizeBytes / (1024L * 1024L)} MB"
+              else -> ""
+            }
+            Surface(
+              onClick = {
+                showQualityDialog = false
+                controlsInteractionTick++
+                if (!isSelected) {
+                  val pos = exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+                  currentPositionMs = pos
+                  requestedQuality = variant.qualityLabel
+                  requestedAssetId = variant.assetId
+                  gestureHudType = GestureHudType.INFO
+                  gestureHudValue = "Switching to ${variant.qualityLabel}"
+                }
+              },
+              shape = RoundedCornerShape(12.dp),
+              color = if (isSelected) MoOrangePrimary.copy(alpha = 0.18f) else MoSurfaceSecondary,
+              border = BorderStroke(
+                1.dp,
+                if (isSelected) MoOrangePrimary else MoBorderSubtle,
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("quality_option_${variant.qualityLabel.lowercase()}"),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = variant.qualityLabel + if (variant.isDefault) " · Default" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isSelected) MoOrangePrimary else MoTextPrimary,
+                  )
+                  val detailMeta = listOfNotNull(
+                    sizeText.takeIf { it.isNotBlank() },
+                    variant.codec.takeIf { it.isNotBlank() },
+                  ).joinToString(" · ")
+                  if (detailMeta.isNotBlank()) {
+                    Text(
+                      text = detailMeta,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MoTextSecondary,
+                    )
+                  }
+                }
+                if (isSelected) {
+                  Text(
+                    text = "Active",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MoOrangePrimary,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+              }
+            }
+          }
+          Spacer(modifier = Modifier.height(2.dp))
+          MovieOrbitSecondaryButton(
+            text = "Close",
+            onClick = {
+              showQualityDialog = false
               controlsInteractionTick++
             },
             modifier = Modifier.fillMaxWidth(),

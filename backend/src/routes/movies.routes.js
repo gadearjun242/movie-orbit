@@ -3,6 +3,12 @@ import { optionalUserAuth, requireUserAuth } from '../middleware/auth.js';
 import { ApiError } from '../middleware/errorHandler.js';
 import { computeRecommendations } from '../services/recommendationService.js';
 import { callTelegramBotApi, getTelegramBotFileUrl } from '../services/telegramBotService.js';
+import {
+  mapAssetQualitySummary,
+  normalizeQualityLabel,
+  pickPreferredAsset,
+  sortAssetsByQuality
+} from '../utils/videoQuality.js';
 
 export const STREAM_MAX_CHUNK_BYTES = 2 * 1024 * 1024;
 export const TELEGRAM_BOT_API_MAX_BYTES = 20 * 1024 * 1024;
@@ -36,8 +42,43 @@ export function resolveBoundedRange(rangeHeader, fileSizeBytes) {
   return { header: `bytes=0-${defaultEnd}`, start: 0, end: defaultEnd };
 }
 
-function mapMovieForClient(movie, favSet, deliveryMap) {
+function buildAssetsByMovieMap(assets = []) {
+  const map = new Map();
+  for (const asset of assets) {
+    if (!asset?.movieId) continue;
+    const list = map.get(asset.movieId) || [];
+    list.push(asset);
+    map.set(asset.movieId, list);
+  }
+  for (const [movieId, list] of map.entries()) {
+    map.set(movieId, sortAssetsByQuality(list));
+  }
+  return map;
+}
+
+function findDeliveredVariant(userDelivery, assetId) {
+  if (!userDelivery) return null;
+  const variants = Array.isArray(userDelivery.deliveredVariants) ? userDelivery.deliveredVariants : [];
+  const exact = variants.find((v) => v.assetId === assetId && Number(v.deliveredMessageId || 0) > 0);
+  if (exact) return exact;
+  if (
+    userDelivery.state === 'DELIVERED' &&
+    userDelivery.assetId === assetId &&
+    Number(userDelivery.deliveredMessageId || 0) > 0
+  ) {
+    return {
+      assetId,
+      telegramChannelId: userDelivery.telegramChannelId,
+      deliveredMessageId: userDelivery.deliveredMessageId
+    };
+  }
+  return null;
+}
+
+function mapMovieForClient(movie, favSet, deliveryMap, assetsByMovie = new Map()) {
   const delivery = deliveryMap.get(movie.publicId);
+  const linkedAssets = assetsByMovie.get(movie.publicId) || [];
+  const videoQualities = linkedAssets.map((a) => mapAssetQualitySummary(a, delivery));
   let availability = 'AVAILABLE_IN_CHANNEL';
   if (movie.status === 'UNAVAILABLE' || movie.status === 'DRAFT') {
     availability = 'UNAVAILABLE';
@@ -67,7 +108,8 @@ function mapMovieForClient(movie, favSet, deliveryMap) {
     cast: movie.cast || [],
     director: movie.director || '',
     telegramChannelId: delivery?.state === 'DELIVERED' ? delivery.telegramChannelId || null : null,
-    deliveredMessageId: delivery?.state === 'DELIVERED' ? delivery.deliveredMessageId || null : null
+    deliveredMessageId: delivery?.state === 'DELIVERED' ? delivery.deliveredMessageId || null : null,
+    videoQualities
   };
 }
 
@@ -77,17 +119,76 @@ export function createMoviesRouter(env, store) {
   const requireUser = requireUserAuth(env, store);
 
   async function loadUserMovieContext(user) {
+    const assetsPromise = store.listMovieAssets ? store.listMovieAssets() : Promise.resolve([]);
     if (!user) {
-      return { favSet: new Set(), deliveryMap: new Map() };
+      const assets = await assetsPromise;
+      return { favSet: new Set(), deliveryMap: new Map(), assetsByMovie: buildAssetsByMovieMap(assets) };
     }
-    const [favs, deliveries] = await Promise.all([
+    const [favs, deliveries, assets] = await Promise.all([
       store.listFavorites(user.publicId),
-      store.listUserDeliveries(user.publicId)
+      store.listUserDeliveries(user.publicId),
+      assetsPromise
     ]);
     return {
       favSet: new Set(favs.map((f) => f.movieId)),
-      deliveryMap: new Map(deliveries.map((d) => [d.movieId, d]))
+      deliveryMap: new Map(deliveries.map((d) => [d.movieId, d])),
+      assetsByMovie: buildAssetsByMovieMap(assets)
     };
+  }
+
+  async function ensureVariantDelivered({ userId, movie, asset, userDelivery }) {
+    const existingVariant = findDeliveredVariant(userDelivery, asset.publicId);
+    if (existingVariant) {
+      return { userDelivery, deliveredVariant: existingVariant };
+    }
+    if (!env.telegramBotToken || !asset.sourceChatId || !asset.sourceMessageId) {
+      return { userDelivery, deliveredVariant: null };
+    }
+    const channel = await store.getTelegramChannel(userId);
+    if (channel?.status !== 'CONNECTED' || !channel.telegramChannelId) {
+      return { userDelivery, deliveredVariant: null };
+    }
+    try {
+      const qLabel = normalizeQualityLabel(asset.qualityLabel);
+      const copied = await callTelegramBotApi(
+        'copyMessage',
+        {
+          chat_id: channel.telegramChannelId,
+          from_chat_id: asset.sourceChatId,
+          message_id: asset.sourceMessageId,
+          caption: `${movie.title} (${movie.releaseYear || 2025}) [${qLabel}]`
+        },
+        env
+      );
+      const msgId = Number(copied?.message_id || 0);
+      const prevVariants = Array.isArray(userDelivery?.deliveredVariants)
+        ? userDelivery.deliveredVariants.filter((v) => v.assetId !== asset.publicId)
+        : [];
+      const nextVariant =
+        msgId > 0
+          ? {
+              assetId: asset.publicId,
+              qualityLabel: qLabel,
+              telegramChannelId: channel.telegramChannelId,
+              deliveredMessageId: msgId,
+              deliveredAt: new Date()
+            }
+          : null;
+      const deliveredVariants = nextVariant ? [...prevVariants, nextVariant] : prevVariants;
+      const updated = await store.upsertDelivery({
+        userId,
+        movieId: movie.publicId,
+        assetId: asset.publicId,
+        telegramChannelId: channel.telegramChannelId,
+        state: 'DELIVERED',
+        deliveredMessageId: msgId || null,
+        deliveredVariants,
+        lastError: ''
+      });
+      return { userDelivery: updated, deliveredVariant: nextVariant };
+    } catch {
+      return { userDelivery, deliveredVariant: null };
+    }
   }
 
   router.get('/movies', optionalUser, async (req, res, next) => {
@@ -101,8 +202,8 @@ export function createMoviesRouter(env, store) {
         query: typeof q === 'string' ? q : undefined
       });
 
-      const { favSet, deliveryMap } = await loadUserMovieContext(req.user);
-      let mapped = movies.map((m) => mapMovieForClient(m, favSet, deliveryMap));
+      const { favSet, deliveryMap, assetsByMovie } = await loadUserMovieContext(req.user);
+      let mapped = movies.map((m) => mapMovieForClient(m, favSet, deliveryMap, assetsByMovie));
 
       if (availableOnly === 'true') {
         mapped = mapped.filter((m) => m.availability === 'AVAILABLE_IN_CHANNEL');
@@ -123,8 +224,8 @@ export function createMoviesRouter(env, store) {
     try {
       const q = typeof req.query.q === 'string' ? req.query.q : '';
       const movies = await store.listMovies({ status: 'PUBLISHED', query: q });
-      const { favSet, deliveryMap } = await loadUserMovieContext(req.user);
-      const mapped = movies.map((m) => mapMovieForClient(m, favSet, deliveryMap));
+      const { favSet, deliveryMap, assetsByMovie } = await loadUserMovieContext(req.user);
+      const mapped = movies.map((m) => mapMovieForClient(m, favSet, deliveryMap, assetsByMovie));
       return res.status(200).json({ movies: mapped, query: q });
     } catch (err) {
       return next(err);
@@ -145,9 +246,9 @@ export function createMoviesRouter(env, store) {
         watchProgress: progress
       });
 
-      const { favSet, deliveryMap } = await loadUserMovieContext(req.user);
+      const { favSet, deliveryMap, assetsByMovie } = await loadUserMovieContext(req.user);
       return res.status(200).json({
-        movies: ranked.map((m) => mapMovieForClient(m, favSet, deliveryMap))
+        movies: ranked.map((m) => mapMovieForClient(m, favSet, deliveryMap, assetsByMovie))
       });
     } catch (err) {
       return next(err);
@@ -160,15 +261,15 @@ export function createMoviesRouter(env, store) {
       if (!movie || movie.status === 'ARCHIVED' || movie.status === 'DRAFT') {
         return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not found.'));
       }
-      const { favSet, deliveryMap } = await loadUserMovieContext(req.user);
+      const { favSet, deliveryMap, assetsByMovie } = await loadUserMovieContext(req.user);
       const all = await store.listMovies({ status: 'PUBLISHED' });
       const related = all
         .filter((m) => m.publicId !== movie.publicId && (m.genres || []).some((g) => (movie.genres || []).includes(g)))
         .slice(0, 8)
-        .map((m) => mapMovieForClient(m, favSet, deliveryMap));
+        .map((m) => mapMovieForClient(m, favSet, deliveryMap, assetsByMovie));
 
       return res.status(200).json({
-        movie: mapMovieForClient(movie, favSet, deliveryMap),
+        movie: mapMovieForClient(movie, favSet, deliveryMap, assetsByMovie),
         related
       });
     } catch (err) {
@@ -182,52 +283,48 @@ export function createMoviesRouter(env, store) {
       if (!movie || movie.status !== 'PUBLISHED') {
         return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not available.'));
       }
-      const asset = await store.findAssetForMovie(movie.publicId);
-      if (!asset) {
+      const allAssets = store.findAssetsForMovie
+        ? await store.findAssetsForMovie(movie.publicId)
+        : [await store.findAssetForMovie(movie.publicId)].filter(Boolean);
+      if (allAssets.length === 0) {
         return next(new ApiError(404, 'ASSET_NOT_FOUND', 'No Telegram media file linked to this movie yet.'));
       }
+
+      const requestedAssetId = typeof req.query.assetId === 'string' ? req.query.assetId.trim() : '';
+      const requestedQuality = typeof req.query.quality === 'string' ? req.query.quality.trim() : '';
+      const asset = pickPreferredAsset(allAssets, {
+        assetId: requestedAssetId,
+        quality: requestedQuality
+      });
+
       const deliveries = await store.listUserDeliveries(req.user.publicId);
       let userDelivery = deliveries.find((d) => d.movieId === movie.publicId);
 
-      if ((!userDelivery || userDelivery.state !== 'DELIVERED') && env.telegramBotToken && asset.sourceChatId && asset.sourceMessageId) {
-        const channel = await store.getTelegramChannel(req.user.publicId);
-        if (channel?.status === 'CONNECTED' && channel.telegramChannelId) {
-          try {
-            const copied = await callTelegramBotApi(
-              'copyMessage',
-              {
-                chat_id: channel.telegramChannelId,
-                from_chat_id: asset.sourceChatId,
-                message_id: asset.sourceMessageId,
-                caption: `${movie.title} (${movie.releaseYear || 2025})`
-              },
-              env
-            );
-            userDelivery = await store.upsertDelivery({
-              userId: req.user.publicId,
-              movieId: movie.publicId,
-              assetId: asset.publicId,
-              telegramChannelId: channel.telegramChannelId,
-              state: 'DELIVERED',
-              deliveredMessageId: copied?.message_id || null,
-              lastError: ''
-            });
-          } catch {
-            // Preserve non-blocking manifest fallback when bot copyMessage fails or lacks permission
-          }
-        }
-      }
+      const { userDelivery: updatedDelivery, deliveredVariant } = await ensureVariantDelivered({
+        userId: req.user.publicId,
+        movie,
+        asset,
+        userDelivery
+      });
+      userDelivery = updatedDelivery;
+
+      const selectedQuality = normalizeQualityLabel(asset.qualityLabel);
+      const qualities = sortAssetsByQuality(allAssets).map((a) => mapAssetQualitySummary(a, userDelivery));
+      const streamParams = new URLSearchParams({ assetId: asset.publicId });
 
       return res.status(200).json({
         movieId: movie.publicId,
+        assetId: asset.publicId,
+        selectedQuality,
         fileName: asset.fileName || `${movie.publicId}.mp4`,
         mimeType: asset.mimeType || 'video/mp4',
         fileSizeBytes: asset.fileSizeBytes || 0,
         sha256Checksum: asset.sha256Checksum || '',
-        streamUrl: `${env.apiBaseUrl}/movies/${encodeURIComponent(movie.publicId)}/stream`,
-        telegramChannelId: userDelivery?.telegramChannelId || '',
-        deliveredMessageId: Number(userDelivery?.deliveredMessageId || 0),
-        deliveryState: userDelivery?.state || 'CATALOGUE_ONLY'
+        streamUrl: `${env.apiBaseUrl}/movies/${encodeURIComponent(movie.publicId)}/stream?${streamParams.toString()}`,
+        telegramChannelId: deliveredVariant?.telegramChannelId || userDelivery?.telegramChannelId || '',
+        deliveredMessageId: Number(deliveredVariant?.deliveredMessageId || 0),
+        deliveryState: deliveredVariant ? 'DELIVERED' : userDelivery?.state || 'CATALOGUE_ONLY',
+        qualities
       });
     } catch (err) {
       return next(err);
@@ -245,37 +342,25 @@ export function createMoviesRouter(env, store) {
         return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not available for streaming.'));
       }
 
-      const asset = await store.findAssetForMovie(movie.publicId);
+      const allAssets = store.findAssetsForMovie
+        ? await store.findAssetsForMovie(movie.publicId)
+        : [await store.findAssetForMovie(movie.publicId)].filter(Boolean);
+      const requestedAssetId = typeof req.query.assetId === 'string' ? req.query.assetId.trim() : '';
+      const requestedQuality = typeof req.query.quality === 'string' ? req.query.quality.trim() : '';
+      const asset = pickPreferredAsset(allAssets, {
+        assetId: requestedAssetId,
+        quality: requestedQuality
+      });
       const deliveries = await store.listUserDeliveries(req.user.publicId);
-      let userDelivery = deliveries.find((d) => d.movieId === movie.publicId && d.state === 'DELIVERED');
+      const userDelivery = deliveries.find((d) => d.movieId === movie.publicId);
 
-      if (!userDelivery && env.telegramBotToken && asset?.sourceChatId && asset?.sourceMessageId) {
-        const channel = await store.getTelegramChannel(req.user.publicId);
-        if (channel?.status === 'CONNECTED' && channel.telegramChannelId) {
-          try {
-            const copied = await callTelegramBotApi(
-              'copyMessage',
-              {
-                chat_id: channel.telegramChannelId,
-                from_chat_id: asset.sourceChatId,
-                message_id: asset.sourceMessageId,
-                caption: `${movie.title} (${movie.releaseYear || 2025})`
-              },
-              env
-            );
-            userDelivery = await store.upsertDelivery({
-              userId: req.user.publicId,
-              movieId: movie.publicId,
-              assetId: asset.publicId,
-              telegramChannelId: channel.telegramChannelId,
-              state: 'DELIVERED',
-              deliveredMessageId: copied?.message_id || null,
-              lastError: ''
-            });
-          } catch {
-            // Keep non-blocking stream fallback if copyMessage fails
-          }
-        }
+      if (asset) {
+        await ensureVariantDelivered({
+          userId: req.user.publicId,
+          movie,
+          asset,
+          userDelivery
+        });
       }
 
       if (!asset || !asset.fileId) {

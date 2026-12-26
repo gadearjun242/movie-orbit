@@ -1,27 +1,31 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { adminApi } from '../api/client.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function LoginPage() {
-  const { authStatus, readiness, connectionError, login, claim } = useAuth();
+  const { authStatus, readiness, completeLogin } = useAuth();
+  const navigate = useNavigate();
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
+  const [displayName, setDisplayName] = useState('Principal Admin');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const claimRequired = Boolean(authStatus?.claimRequired);
-
   async function handleSubmit(e) {
     e.preventDefault();
-    setError('');
     setBusy(true);
+    setError('');
     try {
-      if (claimRequired) {
-        await claim({ email, password, displayName: displayName || 'Principal Admin' });
-      } else {
-        await login({ email, password });
-      }
+      const payload = authStatus.claimRequired
+        ? { email: email.trim(), password, displayName: displayName.trim() }
+        : { email: email.trim(), password };
+      const res = authStatus.claimRequired
+        ? await adminApi.claimAdmin(payload)
+        : await adminApi.loginAdmin(payload);
+      completeLogin(res.accessToken, res.admin);
+      navigate('/overview', { replace: true });
     } catch (err) {
       setError(err.message || 'Authentication failed.');
     } finally {
@@ -30,40 +34,35 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="auth-shell">
+    <div className="auth-screen">
       <div className="card auth-card">
-        <div className="topbar" style={{ marginBottom: 16 }}>
-          <div className="brand-lockup">
-            <div className="brand-badge">M</div>
-            <span>
-              Movie<span className="brand-accent">Orbit</span> Admin
+        <div className="brand-lockup" style={{ justifyContent: 'center' }}>
+          <div className="brand-badge">M</div>
+          <div className="brand-text">
+            <span className="brand-name" style={{ fontSize: '1.15rem' }}>
+              Movie<span className="brand-accent">Orbit</span> Studio
             </span>
+            <span className="brand-sub">Admin Control Console</span>
           </div>
-          <span className={`pill ${readiness?.status === 'ready' ? 'success' : 'warning'}`}>
-            {readiness?.status === 'ready' ? 'API Ready' : 'Connecting'}
-          </span>
         </div>
 
-        <h2>{claimRequired ? 'Claim Super Admin Account' : 'Administrator Sign In'}</h2>
-        <p className="muted-copy" style={{ marginTop: 6, marginBottom: 18 }}>
-          {claimRequired
-            ? 'Create the initial Super Admin credentials in MongoDB to unlock MovieOrbit management.'
-            : `Sign in to manage movies, Telegram channel videos, users, and ads (${adminApi.apiRoot}).`}
+        <p className="muted-copy" style={{ textAlign: 'center' }}>
+          {authStatus.claimRequired
+            ? 'Set up the first administrator account for this deployment.'
+            : 'Sign in to manage movies, multi-quality streams, deliveries & push alerts.'}
         </p>
 
-        {connectionError && <div className="alert error">{connectionError}</div>}
-        {error && <div className="alert error" role="alert">{error}</div>}
+        {error && <div className="card alert error">{error}</div>}
 
         <form onSubmit={handleSubmit} className="form-stack">
-          {claimRequired && (
+          {authStatus.claimRequired && (
             <label className="field">
               <span>Display Name</span>
               <input
                 type="text"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Principal Admin"
-                minLength={2}
+                required
               />
             </label>
           )}
@@ -71,29 +70,34 @@ export default function LoginPage() {
             <span>Admin Email</span>
             <input
               type="email"
-              required
-              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="admin@movieorbit.app"
+              required
             />
           </label>
           <label className="field">
             <span>Password</span>
             <input
               type="password"
-              required
-              autoComplete={claimRequired ? 'new-password' : 'current-password'}
-              minLength={8}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Minimum 8 characters"
+              minLength={8}
+              placeholder="••••••••"
+              required
             />
           </label>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            {busy ? 'Authenticating...' : claimRequired ? 'Create Super Admin' : 'Sign In'}
+          <button type="submit" className="btn-primary" disabled={busy} style={{ width: '100%', padding: '11px' }}>
+            {busy ? 'Authenticating...' : authStatus.claimRequired ? 'Claim Admin Account' : 'Sign In to Studio'}
           </button>
         </form>
+
+        <div className="sidebar-status-row" style={{ justifyContent: 'center', marginTop: 4 }}>
+          <span className={`status-dot ${readiness?.status === 'ready' ? 'ok' : 'warn'}`} />
+          <span className="muted-copy" style={{ fontSize: '0.73rem' }}>
+            {adminApi.apiRoot}
+          </span>
+        </div>
       </div>
     </div>
   );

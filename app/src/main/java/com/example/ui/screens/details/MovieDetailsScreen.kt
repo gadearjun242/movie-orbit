@@ -279,6 +279,25 @@ fun MovieDetailsScreen(
             Text(genre, style = MaterialTheme.typography.labelMedium, color = MoTextPrimary)
           }
         }
+        movie.videoQualities.forEach { q ->
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .background(MoOrangePrimary.copy(alpha = if (q.isDefault) 0.2f else 0.12f))
+              .border(
+                1.dp,
+                MoOrangePrimary.copy(alpha = if (q.isDefault) 0.55f else 0.28f),
+                RoundedCornerShape(8.dp),
+              )
+              .padding(horizontal = 10.dp, vertical = 6.dp),
+          ) {
+            Text(
+              text = q.qualityLabel,
+              style = MaterialTheme.typography.labelSmall,
+              color = MoOrangePrimary,
+            )
+          }
+        }
       }
 
       Spacer(modifier = Modifier.height(18.dp))

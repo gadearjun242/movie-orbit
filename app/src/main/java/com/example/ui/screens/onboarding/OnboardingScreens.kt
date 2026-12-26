@@ -1,11 +1,20 @@
 package com.example.ui.screens.onboarding
 
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,33 +22,41 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +65,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
@@ -57,10 +80,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
-import com.example.ui.components.MovieOrbitPrimaryButton
 import com.example.ui.components.MovieOrbitWordmark
-import com.example.ui.components.OrbitPosterArtwork
 import com.example.ui.theme.MoBackground
 import com.example.ui.theme.MoBorderSubtle
 import com.example.ui.theme.MoOrangePrimary
@@ -71,9 +93,11 @@ import com.example.ui.theme.MoSurfaceSecondary
 import com.example.ui.theme.MoTextMuted
 import com.example.ui.theme.MoTextPrimary
 import com.example.ui.theme.MoTextSecondary
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun SplashScreen(
@@ -181,14 +205,14 @@ fun SplashScreen(
     Column(
       modifier = Modifier
         .align(Alignment.BottomCenter)
-        .padding(bottom = 12.dp),
+        .padding(bottom = 14.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        androidx.compose.material3.CircularProgressIndicator(
+        CircularProgressIndicator(
           color = MoOrangePrimary,
           strokeWidth = 2.dp,
           modifier = Modifier.size(14.dp),
@@ -198,12 +222,6 @@ fun SplashScreen(
           style = MaterialTheme.typography.bodySmall,
           color = MoTextSecondary,
         )
-      }
-      Spacer(modifier = Modifier.height(12.dp))
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MoOrangePrimary))
-        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MoBorderSubtle))
-        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MoBorderSubtle))
       }
       Spacer(modifier = Modifier.height(10.dp))
       Text(
@@ -215,383 +233,437 @@ fun SplashScreen(
   }
 }
 
+private data class OnboardingSlideData(
+  val eyebrow: String,
+  val title: String,
+  val subtitle: String,
+  @DrawableRes val backdropRes: Int,
+)
+
+private val onboardingSlides = listOf(
+  OnboardingSlideData(
+    eyebrow = "NOW SHOWING",
+    title = "Every movie night, right in your pocket.",
+    subtitle = "Watch fresh releases, timeless favorites, and hidden gems whenever the mood strikes.",
+    backdropRes = R.drawable.img_onboarding_cinema_1798268907522,
+  ),
+  OnboardingSlideData(
+    eyebrow = "FOR YOUR MOOD",
+    title = "Find films you'll actually love.",
+    subtitle = "Save picks for later, explore what's popular, and skip the endless scrolling.",
+    backdropRes = R.drawable.img_onboarding_discover_1798268907172,
+  ),
+  OnboardingSlideData(
+    eyebrow = "ALWAYS WITH YOU",
+    title = "Your private cinema, ready to play.",
+    subtitle = "Link your Telegram account once to watch straight on your phone and take movies offline.",
+    backdropRes = R.drawable.img_onboarding_watch_1798268907851,
+  ),
+)
+
+/**
+ * Unified animated sliding 3-step onboarding experience using a synchronized
+ * parallax backdrop, 3D-tilting centerpiece visuals, haptic snap feedback,
+ * morphing progress pills, and simple non-technical copy.
+ */
 @Composable
-fun OnboardingStepOneScreen(onNext: () -> Unit, onSkip: () -> Unit) {
-  OnboardingScaffold(
-    stepIndex = 0,
-    trailingHeaderText = "Skip",
-    onTrailingClick = onSkip,
-    title = "Discover a universe of movies.",
-    subtitle = "Explore curated films, track what you watch, and stream directly from your private space.",
-    ctaLabel = "Next",
-    onCtaClick = onNext,
-    illustration = {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(250.dp)
-          .clip(RoundedCornerShape(24.dp))
-          .background(MoSurfaceRaised)
-          .border(1.dp, MoBorderSubtle, RoundedCornerShape(24.dp))
-          .padding(18.dp),
-      ) {
-        OrbitPosterArtwork(
-          title = "Featured Cinema",
-          modifier = Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(16.dp)),
-          showCaptionOverlay = false,
-        )
-        Box(
-          modifier = Modifier
-            .align(Alignment.TopStart)
-            .padding(14.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(MoOrangePrimary.copy(alpha = 0.2f))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-          Text("CURATED", style = MaterialTheme.typography.labelSmall, color = MoOrangePrimary)
-        }
-        Box(
-          modifier = Modifier
-            .size(58.dp)
-            .align(Alignment.Center)
-            .clip(CircleShape)
-            .background(MoOrangePrimary),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Filled.PlayArrow,
-            contentDescription = null,
-            tint = MoBackground,
-            modifier = Modifier.size(32.dp),
-          )
+fun OnboardingFlowScreen(
+  initialPage: Int = 0,
+  onSkip: () -> Unit,
+  onConnectTelegram: () -> Unit,
+) {
+  val safeInitialPage = initialPage.coerceIn(0, onboardingSlides.lastIndex)
+  val pagerState = rememberPagerState(
+    initialPage = safeInitialPage,
+    pageCount = { onboardingSlides.size },
+  )
+  val scope = rememberCoroutineScope()
+  val haptic = LocalHapticFeedback.current
+  val isInspection = LocalInspectionMode.current
+
+  var lastSettledPage by remember { mutableIntStateOf(safeInitialPage) }
+  LaunchedEffect(pagerState.settledPage) {
+    if (pagerState.settledPage != lastSettledPage) {
+      lastSettledPage = pagerState.settledPage
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+  }
+
+  val infinite = rememberInfiniteTransition(label = "backdrop_ken_burns")
+  val kenBurnsScale by infinite.animateFloat(
+    initialValue = 1.04f,
+    targetValue = 1.11f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(9000, easing = FastOutSlowInEasing),
+      repeatMode = RepeatMode.Reverse,
+    ),
+    label = "ken_burns_scale",
+  )
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(MoBackground),
+  ) {
+    val currentPage = pagerState.currentPage
+    val pagePosition = pagerState.currentPage + pagerState.currentPageOffsetFraction
+    val isLastPage = currentPage == onboardingSlides.lastIndex
+
+    // Layer 1: Full-bleed parallax artwork backdrop driven by live pager offset
+    Box(modifier = Modifier.fillMaxSize()) {
+      onboardingSlides.forEachIndexed { page, slide ->
+        val pageOffset = page - pagePosition
+        if (abs(pageOffset) <= 1.05f) {
+          val previewPainter = if (isInspection) painterResource(slide.backdropRes) else null
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .graphicsLayer {
+                translationX = pageOffset * size.width * 0.32f
+                scaleX = kenBurnsScale
+                scaleY = kenBurnsScale
+                alpha = lerpFloat(1f, 0f, abs(pageOffset))
+              },
+          ) {
+            AsyncImage(
+              model = slide.backdropRes,
+              contentDescription = null,
+              placeholder = previewPainter,
+              error = previewPainter,
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+            )
+          }
         }
       }
-    },
-  )
-}
+    }
 
-@Composable
-fun OnboardingStepTwoScreen(onNext: () -> Unit, onSkip: () -> Unit) {
-  OnboardingScaffold(
-    stepIndex = 1,
-    trailingHeaderText = "Skip",
-    onTrailingClick = onSkip,
-    title = "Find your next favourite.",
-    subtitle = "Browse what is trending, explore top-rated films, and save the ones you love.",
-    ctaLabel = "Next",
-    onCtaClick = onNext,
-    illustration = {
+    // Cinematic vignette gradient for high text readability
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(
+          Brush.verticalGradient(
+            colorStops = arrayOf(
+              0.0f to MoBackground.copy(alpha = 0.72f),
+              0.24f to MoBackground.copy(alpha = 0.18f),
+              0.52f to MoBackground.copy(alpha = 0.56f),
+              0.74f to MoBackground.copy(alpha = 0.94f),
+              1.0f to MoBackground,
+            ),
+          ),
+        ),
+    )
+
+    // Layer 2: Interactive foreground content
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .statusBarsPadding()
+        .navigationBarsPadding(),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      // Pinned top bar
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .widthIn(max = 560.dp)
+          .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        MovieOrbitWordmark()
+
+        AnimatedContent(
+          targetState = isLastPage,
+          transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+          label = "header_trailing",
+        ) { last ->
+          if (!last) {
+            Box(
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(CircleShape)
+                .background(MoSurfaceRaised.copy(alpha = 0.68f))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                .clickable(onClick = onSkip)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .testTag("onboarding_skip_button"),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = "Skip",
+                style = MaterialTheme.typography.labelLarge,
+                color = MoTextPrimary,
+              )
+            }
+          } else {
+            Surface(
+              shape = CircleShape,
+              color = MoSurfaceRaised.copy(alpha = 0.72f),
+              border = androidx.compose.foundation.BorderStroke(1.dp, MoOrangePrimary.copy(alpha = 0.36f)),
+            ) {
+              Text(
+                text = "3 of 3",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MoOrangeSecondary,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+              )
+            }
+          }
+        }
+      }
+
+      // Swipeable centerpiece pager
+      HorizontalPager(
+        state = pagerState,
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+      ) { page ->
+        val pageOffset = pagerState.getOffsetDistanceInPages(page)
+        val absOffset = abs(pageOffset).coerceIn(0f, 1f)
+
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 22.dp)
+            .graphicsLayer {
+              val scale = lerpFloat(1f, 0.86f, absOffset)
+              scaleX = scale
+              scaleY = scale
+              alpha = lerpFloat(1f, 0.25f, absOffset)
+              rotationY = -pageOffset * 10f
+              cameraDistance = 12f * density
+            },
+          contentAlignment = Alignment.Center,
+        ) {
+          when (page) {
+            0 -> CinemaSlideVisual(pageOffset = pageOffset)
+            1 -> DiscoverSlideVisual(pageOffset = pageOffset)
+            else -> PrivateCinemaSlideVisual(pageOffset = pageOffset)
+          }
+        }
+      }
+
+      // Pinned bottom thumb-zone copy & controls
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(24.dp))
-          .background(MoSurfaceRaised)
-          .border(1.dp, MoBorderSubtle, RoundedCornerShape(24.dp))
-          .padding(18.dp),
+          .widthIn(max = 520.dp)
+          .padding(horizontal = 24.dp)
+          .padding(bottom = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          MiniTag("Sci-Fi", selected = true)
-          MiniTag("Drama", selected = false)
-          MiniTag("Animation", selected = false)
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-          verticalAlignment = Alignment.Bottom,
-        ) {
-          MiniPosterPreview(
-            label = "Trending",
-            labelColor = MoTextPrimary,
-            highlighted = false,
-            favorited = true,
-            modifier = Modifier.weight(1f),
-          )
-          MiniPosterPreview(
-            label = "Top Rated",
-            labelColor = MoOrangePrimary,
-            highlighted = true,
-            favorited = true,
-            modifier = Modifier
-              .weight(1.06f)
-              .offset(y = (-6).dp),
-          )
-          MiniPosterPreview(
-            label = "For You",
-            labelColor = MoTextSecondary,
-            highlighted = false,
-            favorited = false,
-            modifier = Modifier.weight(1f),
-          )
-        }
-      }
-    },
-  )
-}
+        // Eyebrow pill + Headline + Subtitle animated on slide change
+        AnimatedContent(
+          targetState = currentPage,
+          transitionSpec = {
+            val forward = targetState >= initialState
+            val slideIn = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { width ->
+              if (forward) width / 4 else -width / 4
+            } + fadeIn(tween(260))
+            val slideOut = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { width ->
+              if (forward) -width / 4 else width / 4
+            } + fadeOut(tween(180))
+            slideIn togetherWith slideOut
+          },
+          label = "onboarding_copy",
+        ) { page ->
+          val slide = onboardingSlides[page]
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Surface(
+              shape = CircleShape,
+              color = MoOrangePrimary.copy(alpha = 0.16f),
+              border = androidx.compose.foundation.BorderStroke(1.dp, MoOrangePrimary.copy(alpha = 0.35f)),
+            ) {
+              Text(
+                text = slide.eyebrow,
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontWeight = FontWeight.Bold,
+                  letterSpacing = 1.2.sp,
+                ),
+                color = MoOrangeSecondary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+              )
+            }
 
-@Composable
-fun OnboardingStepThreeScreen(onContinueWithTelegram: () -> Unit) {
-  OnboardingScaffold(
-    stepIndex = 2,
-    trailingHeaderText = "Step 3 of 3",
-    onTrailingClick = null,
-    title = "Your movie space, ready.",
-    subtitle = "Sign in with Telegram and connect your personal MovieOrbit channel to start watching.",
-    ctaLabel = "Continue with Telegram",
-    onCtaClick = onContinueWithTelegram,
-    ctaLeadingIcon = {
-      Icon(
-        imageVector = Icons.AutoMirrored.Filled.Send,
-        contentDescription = null,
-        tint = MoBackground,
-        modifier = Modifier.size(18.dp),
-      )
-    },
-    footerContent = {
-      Spacer(modifier = Modifier.height(14.dp))
-      Row(
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Icon(
-          imageVector = Icons.Filled.Lock,
-          contentDescription = null,
-          tint = MoSuccess,
-          modifier = Modifier.size(15.dp),
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-          text = "MovieOrbit will never ask for your Telegram password or login code.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MoTextSecondary,
-          textAlign = TextAlign.Center,
-        )
-      }
-    },
-    illustration = {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(230.dp)
-          .clip(RoundedCornerShape(24.dp))
-          .background(MoSurfaceRaised)
-          .border(1.dp, MoBorderSubtle, RoundedCornerShape(24.dp))
-          .padding(24.dp),
-        contentAlignment = Alignment.Center,
-      ) {
-        Box(
-          modifier = Modifier
-            .width(210.dp)
-            .height(126.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(MoBackground)
-            .border(6.dp, MoSurfaceSecondary, RoundedCornerShape(18.dp)),
-          contentAlignment = Alignment.Center,
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+              text = slide.title,
+              style = MaterialTheme.typography.displaySmall.copy(
+                fontSize = 27.sp,
+                lineHeight = 33.sp,
+                fontWeight = FontWeight.Bold,
+              ),
+              color = MoTextPrimary,
+              textAlign = TextAlign.Center,
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+              text = slide.subtitle,
+              style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
+              color = MoTextSecondary,
+              textAlign = TextAlign.Center,
+              modifier = Modifier.padding(horizontal = 6.dp),
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // Live-interpolated tappable progress pills
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Box(
-            modifier = Modifier
-              .size(56.dp)
-              .clip(CircleShape)
-              .background(MoOrangePrimary.copy(alpha = 0.22f)),
-            contentAlignment = Alignment.Center,
-          ) {
+          repeat(onboardingSlides.size) { index ->
+            val proximity = (1f - abs(pagePosition - index)).coerceIn(0f, 1f)
+            val dotWidth = lerpFloat(8f, 30f, proximity).dp
+            val dotColor = lerpColor(MoBorderSubtle, MoOrangePrimary, proximity)
             Box(
               modifier = Modifier
-                .size(40.dp)
+                .minimumInteractiveComponentSize()
                 .clip(CircleShape)
-                .background(MoOrangePrimary),
+                .clickable {
+                  scope.launch {
+                    pagerState.animateScrollToPage(
+                      page = index,
+                      animationSpec = tween(420, easing = FastOutSlowInEasing),
+                    )
+                  }
+                }
+                .padding(horizontal = 4.dp, vertical = 10.dp),
               contentAlignment = Alignment.Center,
             ) {
-              Icon(
-                imageVector = Icons.Filled.PlayArrow,
-                contentDescription = null,
-                tint = MoBackground,
-                modifier = Modifier.size(22.dp),
+              Box(
+                modifier = Modifier
+                  .height(6.dp)
+                  .width(dotWidth)
+                  .clip(CircleShape)
+                  .background(dotColor),
               )
             }
           }
         }
 
-        Box(
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Primary thumb-zone action button
+        Button(
+          onClick = {
+            if (!isLastPage) {
+              scope.launch {
+                pagerState.animateScrollToPage(
+                  page = currentPage + 1,
+                  animationSpec = tween(420, easing = FastOutSlowInEasing),
+                )
+              }
+            } else {
+              onConnectTelegram()
+            }
+          },
+          shape = CircleShape,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = MoOrangePrimary,
+            contentColor = MoBackground,
+          ),
+          contentPadding = PaddingValues(horizontal = 24.dp, vertical = 15.dp),
           modifier = Modifier
-            .offset(x = (-56).dp, y = 4.dp)
-            .size(34.dp)
-            .clip(CircleShape)
-            .background(MoSurfaceRaised)
-            .border(1.5.dp, MoOrangePrimary, CircleShape),
-          contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .testTag("onboarding_next_button"),
         ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.Send,
-            contentDescription = null,
-            tint = MoTextPrimary,
-            modifier = Modifier.size(16.dp),
-          )
+          AnimatedContent(
+            targetState = isLastPage,
+            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+            label = "cta_content",
+          ) { last ->
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              if (last) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.Send,
+                  contentDescription = null,
+                  tint = MoBackground,
+                  modifier = Modifier.size(18.dp),
+                )
+                Text(
+                  text = "Connect Telegram",
+                  style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                  color = MoBackground,
+                )
+              } else {
+                Text(
+                  text = "Next",
+                  style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                  color = MoBackground,
+                )
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                  contentDescription = null,
+                  tint = MoBackground,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+          }
         }
-      }
-    },
-  )
-}
 
-@Composable
-private fun OnboardingScaffold(
-  stepIndex: Int,
-  trailingHeaderText: String,
-  onTrailingClick: (() -> Unit)?,
-  title: String,
-  subtitle: String,
-  ctaLabel: String,
-  onCtaClick: () -> Unit,
-  ctaLeadingIcon: (@Composable () -> Unit)? = null,
-  footerContent: (@Composable () -> Unit)? = null,
-  illustration: @Composable () -> Unit,
-) {
-  Column(
-    modifier = Modifier
-      .fillMaxSize()
-      .background(MoBackground)
-      .statusBarsPadding()
-      .navigationBarsPadding()
-      .padding(horizontal = 22.dp, vertical = 16.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      MovieOrbitWordmark()
-      if (onTrailingClick != null) {
-        Text(
-          text = trailingHeaderText,
-          style = MaterialTheme.typography.labelLarge,
-          color = MoTextSecondary,
-          modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onTrailingClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .testTag("onboarding_skip_button"),
-        )
-      } else {
-        Text(
-          text = trailingHeaderText,
-          style = MaterialTheme.typography.bodySmall,
-          color = MoTextMuted,
-        )
-      }
-    }
-
-    Spacer(modifier = Modifier.weight(1f))
-    illustration()
-    Spacer(modifier = Modifier.height(28.dp))
-
-    Text(
-      text = title,
-      style = MaterialTheme.typography.displaySmall.copy(fontSize = 26.sp),
-      color = MoTextPrimary,
-      textAlign = TextAlign.Center,
-    )
-    Spacer(modifier = Modifier.height(10.dp))
-    Text(
-      text = subtitle,
-      style = MaterialTheme.typography.bodyLarge,
-      color = MoTextSecondary,
-      textAlign = TextAlign.Center,
-      modifier = Modifier.padding(horizontal = 8.dp),
-    )
-
-    Spacer(modifier = Modifier.weight(1f))
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      repeat(3) { index ->
-        Box(
-          modifier = Modifier
-            .height(6.dp)
-            .width(if (index == stepIndex) 24.dp else 7.dp)
-            .clip(CircleShape)
-            .background(if (index == stepIndex) MoOrangePrimary else MoBorderSubtle),
-        )
-      }
-    }
-
-    Spacer(modifier = Modifier.height(20.dp))
-
-    MovieOrbitPrimaryButton(
-      text = ctaLabel,
-      onClick = onCtaClick,
-      leadingIcon = ctaLeadingIcon,
-      modifier = Modifier
-        .fillMaxWidth()
-        .testTag("onboarding_next_button"),
-    )
-
-    footerContent?.invoke()
-    Spacer(modifier = Modifier.height(8.dp))
-  }
-}
-
-@Composable
-private fun MiniTag(text: String, selected: Boolean) {
-  Box(
-    modifier = Modifier
-      .clip(CircleShape)
-      .background(if (selected) MoOrangePrimary else MoSurfaceSecondary)
-      .padding(horizontal = 12.dp, vertical = 6.dp),
-  ) {
-    Text(
-      text = text,
-      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-      color = if (selected) MoBackground else MoTextSecondary,
-    )
-  }
-}
-
-@Composable
-private fun MiniPosterPreview(
-  label: String,
-  labelColor: Color,
-  highlighted: Boolean,
-  favorited: Boolean,
-  modifier: Modifier = Modifier,
-) {
-  Column(modifier = modifier) {
-    Surface(
-      shape = RoundedCornerShape(14.dp),
-      border = BorderStroke(
-        width = if (highlighted) 1.5.dp else 1.dp,
-        color = if (highlighted) MoOrangePrimary else MoBorderSubtle,
-      ),
-      modifier = Modifier
-        .fillMaxWidth()
-        .aspectRatio(2f / 3f),
-    ) {
-      Box {
-        OrbitPosterArtwork(
-          title = label,
-          modifier = Modifier.fillMaxSize(),
-          showCaptionOverlay = true,
-        )
-        Box(
-          modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(6.dp)
-            .size(22.dp)
-            .clip(CircleShape)
-            .background(if (favorited) MoOrangePrimary else MoSurfaceRaised),
-          contentAlignment = Alignment.Center,
+        // Gentle privacy reassurance on the final slide
+        AnimatedVisibility(
+          visible = isLastPage,
+          enter = fadeIn(tween(280)),
+          exit = fadeOut(tween(160)),
         ) {
-          Icon(
-            imageVector = if (favorited) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-            contentDescription = null,
-            tint = if (favorited) MoBackground else MoTextPrimary,
-            modifier = Modifier.size(12.dp),
-          )
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+              horizontalArrangement = Arrangement.Center,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Lock,
+                contentDescription = null,
+                tint = MoSuccess,
+                modifier = Modifier.size(14.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "Private to your phone. Only you control what you watch.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MoTextSecondary,
+                textAlign = TextAlign.Center,
+              )
+            }
+          }
         }
       }
     }
-    Spacer(modifier = Modifier.height(6.dp))
-    Text(text = label, style = MaterialTheme.typography.labelSmall, color = labelColor)
   }
+}
+
+private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float {
+  val t = fraction.coerceIn(0f, 1f)
+  return start + (stop - start) * t
+}
+
+@Composable
+fun OnboardingStepOneScreen(onNext: () -> Unit, onSkip: () -> Unit) {
+  OnboardingFlowScreen(initialPage = 0, onSkip = onSkip, onConnectTelegram = onNext)
+}
+
+@Composable
+fun OnboardingStepTwoScreen(onNext: () -> Unit, onSkip: () -> Unit) {
+  OnboardingFlowScreen(initialPage = 1, onSkip = onSkip, onConnectTelegram = onNext)
+}
+
+@Composable
+fun OnboardingStepThreeScreen(onContinueWithTelegram: () -> Unit) {
+  OnboardingFlowScreen(initialPage = 2, onSkip = onContinueWithTelegram, onConnectTelegram = onContinueWithTelegram)
 }

@@ -25,7 +25,9 @@ import com.example.model.PersonalChannelState
 import com.example.model.SearchFilterState
 import com.example.model.UserPreferences
 import com.example.model.UserProfile
+import com.example.model.VideoQualityOption
 import com.example.model.WatchHistoryEntry
+import com.example.network.VideoQualityVariantDto
 import com.example.network.AdCampaignDto
 import com.example.network.AuthCallbackRequestDto
 import com.example.network.AuthExchangeRequestDto
@@ -86,12 +88,18 @@ class MovieOrbitRepository(
     .readTimeout(16, TimeUnit.SECONDS)
     .build()
 
+  private val _qualitiesByMovieId = MutableStateFlow<Map<String, List<VideoQualityOption>>>(emptyMap())
+
   val movies: StateFlow<List<Movie>> = combine(
     db.movieDao().observeMovies(),
     db.favoriteDao().observeFavorites(),
-  ) { movieEntities, favEntities ->
+    _qualitiesByMovieId,
+  ) { movieEntities, favEntities, qualitiesMap ->
     val favSet = favEntities.map { it.movieId }.toSet()
-    movieEntities.map { it.toDomain(isFavorite = favSet.contains(it.id)) }
+    movieEntities.map { entity ->
+      entity.toDomain(isFavorite = favSet.contains(entity.id))
+        .copy(videoQualities = qualitiesMap[entity.id].orEmpty())
+    }
   }.stateIn(repoScope, SharingStarted.Eagerly, emptyList())
 
   val watchHistory: StateFlow<List<WatchHistoryEntry>> = combine(
@@ -141,13 +149,25 @@ class MovieOrbitRepository(
   val tdlibHost: TdlibClientHost = TdlibClientHost.getInstance(appContext)
   val tdlibAuthStage: StateFlow<TdlibAuthStage> = tdlibHost.authStage
 
+  enum class PlaybackBlockReason {
+    NONE,
+    DIRECT_TELEGRAM_AUTH_REQUIRED,
+    CHANNEL_SETUP_REQUIRED,
+    STREAM_UNAVAILABLE,
+  }
+
   data class PlaybackSourceInfo(
-    val uri: Uri,
+    val uri: Uri?,
     val isOfflineFile: Boolean,
-    val authHeaderValue: String?,
+    val authHeaderValue: String? = null,
     val isTdlibDirect: Boolean = false,
     val fileSizeBytes: Long = 0L,
     val requiresTdlibAuth: Boolean = false,
+    val blockReason: PlaybackBlockReason = PlaybackBlockReason.NONE,
+    val errorMessage: String? = null,
+    val selectedQualityLabel: String = "",
+    val selectedAssetId: String = "",
+    val availableQualities: List<VideoQualityOption> = emptyList(),
   )
 
   sealed interface AuthStatusPollResult {
@@ -279,6 +299,16 @@ class MovieOrbitRepository(
       body.related.forEach { add(it.toEntity()) }
     }
     db.movieDao().upsertAll(entities)
+    val nextQualities = LinkedHashMap<String, List<VideoQualityOption>>(_qualitiesByMovieId.value)
+    if (body.movie.videoQualities.isNotEmpty()) {
+      nextQualities[body.movie.id] = body.movie.videoQualities.map { it.toDomainQuality() }
+    }
+    body.related.forEach { rel ->
+      if (rel.videoQualities.isNotEmpty()) {
+        nextQualities[rel.id] = rel.videoQualities.map { it.toDomainQuality() }
+      }
+    }
+    _qualitiesByMovieId.value = nextQualities
 
     if (!cryptoVault.getAccessToken().isNullOrBlank()) {
       val pendingFav = db.syncOutboxDao().listPending().any {
@@ -318,9 +348,17 @@ class MovieOrbitRepository(
         val dtos = moviesRes.body()?.movies.orEmpty()
         if (dtos.isEmpty()) {
           db.movieDao().clearAll()
+          _qualitiesByMovieId.value = emptyMap()
         } else {
           db.movieDao().upsertAll(dtos.map { it.toEntity() })
           db.movieDao().deleteNotIn(dtos.map { it.id })
+          val nextQualities = LinkedHashMap<String, List<VideoQualityOption>>(_qualitiesByMovieId.value)
+          dtos.forEach { dto ->
+            if (dto.videoQualities.isNotEmpty()) {
+              nextQualities[dto.id] = dto.videoQualities.map { it.toDomainQuality() }
+            }
+          }
+          _qualitiesByMovieId.value = nextQualities
         }
 
         if (!cryptoVault.getAccessToken().isNullOrBlank()) {
@@ -870,87 +908,169 @@ class MovieOrbitRepository(
     return null
   }
 
-  suspend fun resolvePlaybackSource(movieId: String): PlaybackSourceInfo = withContext(Dispatchers.IO) {
-    val localPath = findLocalDownloadedFile(movieId)
-    if (localPath != null) {
-      val localFile = File(localPath)
+  private fun VideoQualityVariantDto.toDomainQuality(): VideoQualityOption = VideoQualityOption(
+    assetId = assetId,
+    qualityLabel = qualityLabel.ifBlank { "HD" },
+    fileName = fileName,
+    fileSizeBytes = fileSizeBytes,
+    durationSeconds = durationSeconds,
+    codec = codec,
+    isDefault = isDefault,
+    telegramChannelId = telegramChannelId,
+    deliveredMessageId = deliveredMessageId,
+  )
+
+  suspend fun resolvePlaybackSource(
+    movieId: String,
+    preferredQuality: String? = null,
+    preferredAssetId: String? = null,
+  ): PlaybackSourceInfo = withContext(Dispatchers.IO) {
+    // 1. Offline downloaded copy on device storage (when no explicit online quality switch requested)
+    if (preferredAssetId.isNullOrBlank() && preferredQuality.isNullOrBlank()) {
+      val localPath = findLocalDownloadedFile(movieId)
+      if (localPath != null) {
+        val localFile = File(localPath)
+        return@withContext PlaybackSourceInfo(
+          uri = Uri.fromFile(localFile),
+          isOfflineFile = true,
+          fileSizeBytes = localFile.length(),
+          selectedQualityLabel = "Offline",
+          availableQualities = _qualitiesByMovieId.value[movieId].orEmpty(),
+        )
+      }
+    }
+
+    // 2. Ensure on-device TDLib session is initialized and settled (device-only streaming)
+    if (tdlibHost.authStage.value is TdlibAuthStage.Uninitialized) {
+      ensureTdlibInitialized()
+    }
+    if (tdlibHost.authStage.value is TdlibAuthStage.Initializing) {
+      kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+        tdlibHost.authStage.first {
+          it !is TdlibAuthStage.Initializing && it !is TdlibAuthStage.Uninitialized
+        }
+      }
+    }
+
+    if (!tdlibHost.isReady()) {
       return@withContext PlaybackSourceInfo(
-        uri = Uri.fromFile(localFile),
-        isOfflineFile = true,
-        authHeaderValue = null,
-        fileSizeBytes = localFile.length(),
+        uri = null,
+        isOfflineFile = false,
+        isTdlibDirect = false,
+        requiresTdlibAuth = true,
+        blockReason = PlaybackBlockReason.DIRECT_TELEGRAM_AUTH_REQUIRED,
+        errorMessage = "Connect your Telegram account directly on this device to stream videos straight from Telegram.",
       )
     }
 
+    // 3. Fetch personal channel & message ID for requested quality (backend triggers copyMessage if needed)
     val cachedMovie = findMovieById(movieId)
     var channelId = cachedMovie?.telegramChannelId.orEmpty()
     var messageId = cachedMovie?.deliveredMessageId ?: 0L
     var fileSizeBytes = 0L
+    var selectedQuality = preferredQuality.orEmpty()
+    var selectedAssetId = preferredAssetId.orEmpty()
+    var availableQualities = _qualitiesByMovieId.value[movieId].orEmpty()
 
     val baseUrl = sessionStore.apiBaseUrl.first()
     val manifest = runCatching {
-      networkClient.serviceFor(baseUrl).getDownloadManifest(movieId).body()
+      networkClient.serviceFor(baseUrl)
+        .getDownloadManifest(movieId, quality = preferredQuality, assetId = preferredAssetId)
+        .body()
     }.getOrNull()
     if (manifest != null) {
       if (manifest.telegramChannelId.isNotBlank()) channelId = manifest.telegramChannelId
       if (manifest.deliveredMessageId > 0L) messageId = manifest.deliveredMessageId
+      if (manifest.selectedQuality.isNotBlank()) selectedQuality = manifest.selectedQuality
+      if (manifest.assetId.isNotBlank()) selectedAssetId = manifest.assetId
       fileSizeBytes = manifest.fileSizeBytes
-    }
-
-    // Ensure TDLib has initialized & settled if the user has a Telegram session on device
-    val channelIdLong = channelId.trim().toLongOrNull()
-    if (channelIdLong != null && messageId > 0L) {
-      if (tdlibHost.authStage.value is TdlibAuthStage.Uninitialized) {
-        ensureTdlibInitialized()
-      }
-      if (tdlibHost.authStage.value is TdlibAuthStage.Initializing) {
-        kotlinx.coroutines.withTimeoutOrNull(6_000L) {
-          tdlibHost.authStage.first {
-            it !is TdlibAuthStage.Initializing && it !is TdlibAuthStage.Uninitialized
-          }
-        }
-      }
-
-      if (tdlibHost.isReady()) {
-        val tdlibResolved = runCatching {
-          tdlibHost.resolveChannelVideoFile(channelIdLong, messageId)
-        }.getOrNull()
-        if (tdlibResolved != null) {
-          return@withContext PlaybackSourceInfo(
-            uri = TdlibStreamingDataSource.buildStreamUri(channelIdLong.toString(), messageId),
-            isOfflineFile = false,
-            authHeaderValue = null,
-            isTdlibDirect = true,
-            fileSizeBytes = maxOf(fileSizeBytes, tdlibResolved.totalSize),
-            requiresTdlibAuth = false,
-          )
-        }
+      if (manifest.qualities.isNotEmpty()) {
+        availableQualities = manifest.qualities.map { it.toDomainQuality() }
+        _qualitiesByMovieId.value = _qualitiesByMovieId.value + (movieId to availableQualities)
       }
     }
 
-    val needsTdlibForLargeFile = !tdlibHost.isReady() &&
-      (fileSizeBytes <= 0L || fileSizeBytes > 20L * 1024L * 1024L)
-    resolveHttpFallbackSource(
-      movieId = movieId,
-      fileSizeBytes = fileSizeBytes,
-      requiresTdlibAuth = needsTdlibForLargeFile,
-    )
-  }
+    var channelIdLong = channelId.trim().toLongOrNull()
+    if (channelIdLong == null || messageId <= 0L) {
+      // Retry manifest once in case copyMessage delivery was still finishing
+      val retryManifest = runCatching {
+        delay(800L)
+        networkClient.serviceFor(baseUrl)
+          .getDownloadManifest(movieId, quality = preferredQuality, assetId = preferredAssetId)
+          .body()
+      }.getOrNull()
+      if (retryManifest != null) {
+        if (retryManifest.telegramChannelId.isNotBlank()) channelId = retryManifest.telegramChannelId
+        if (retryManifest.deliveredMessageId > 0L) messageId = retryManifest.deliveredMessageId
+        if (retryManifest.selectedQuality.isNotBlank()) selectedQuality = retryManifest.selectedQuality
+        if (retryManifest.assetId.isNotBlank()) selectedAssetId = retryManifest.assetId
+        fileSizeBytes = maxOf(fileSizeBytes, retryManifest.fileSizeBytes)
+        if (retryManifest.qualities.isNotEmpty()) {
+          availableQualities = retryManifest.qualities.map { it.toDomainQuality() }
+          _qualitiesByMovieId.value = _qualitiesByMovieId.value + (movieId to availableQualities)
+        }
+        channelIdLong = channelId.trim().toLongOrNull()
+      }
+    }
 
-  suspend fun resolveHttpFallbackSource(
-    movieId: String,
-    fileSizeBytes: Long = 0L,
-    requiresTdlibAuth: Boolean = !tdlibHost.isReady(),
-  ): PlaybackSourceInfo = withContext(Dispatchers.IO) {
-    val baseUrl = MovieOrbitNetworkClient.normalizeApiBaseUrl(sessionStore.apiBaseUrl.first())
-    val token = cryptoVault.getAccessToken()
+    if (channelIdLong == null || messageId <= 0L) {
+      val channelConnected = _personalChannel.value.state == PersonalChannelState.CONNECTED
+      return@withContext PlaybackSourceInfo(
+        uri = null,
+        isOfflineFile = false,
+        isTdlibDirect = false,
+        fileSizeBytes = fileSizeBytes,
+        selectedQualityLabel = selectedQuality,
+        selectedAssetId = selectedAssetId,
+        availableQualities = availableQualities,
+        blockReason = if (channelConnected) {
+          PlaybackBlockReason.STREAM_UNAVAILABLE
+        } else {
+          PlaybackBlockReason.CHANNEL_SETUP_REQUIRED
+        },
+        errorMessage = if (channelConnected) {
+          "This movie isn't delivered to your personal Telegram channel yet. Tap Retry to prepare it."
+        } else {
+          "Connect your personal MovieOrbit Telegram channel so videos can be delivered directly to your device."
+        },
+      )
+    }
+
+    // 4. Resolve video directly through TDLib on this device (never via backend video proxy)
+    val resolveResult = runCatching {
+      tdlibHost.resolveChannelVideoFile(channelIdLong, messageId)
+    }
+    val tdlibResolved = resolveResult.getOrNull()
+    if (tdlibResolved != null) {
+      return@withContext PlaybackSourceInfo(
+        uri = TdlibStreamingDataSource.buildStreamUri(channelIdLong.toString(), messageId),
+        isOfflineFile = false,
+        isTdlibDirect = true,
+        fileSizeBytes = maxOf(fileSizeBytes, tdlibResolved.totalSize),
+        requiresTdlibAuth = false,
+        blockReason = PlaybackBlockReason.NONE,
+        selectedQualityLabel = selectedQuality.ifBlank {
+          availableQualities.firstOrNull { it.isDefault }?.qualityLabel
+            ?: availableQualities.firstOrNull()?.qualityLabel
+            ?: "HD"
+        },
+        selectedAssetId = selectedAssetId,
+        availableQualities = availableQualities,
+      )
+    }
+
+    val reason = resolveResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+      ?: "Unable to load this video directly from your Telegram channel right now."
     PlaybackSourceInfo(
-      uri = Uri.parse("${baseUrl}movies/$movieId/stream"),
+      uri = null,
       isOfflineFile = false,
-      authHeaderValue = token?.takeIf { it.isNotBlank() }?.let { "Bearer $it" },
       isTdlibDirect = false,
       fileSizeBytes = fileSizeBytes,
-      requiresTdlibAuth = requiresTdlibAuth,
+      selectedQualityLabel = selectedQuality,
+      selectedAssetId = selectedAssetId,
+      availableQualities = availableQualities,
+      blockReason = PlaybackBlockReason.STREAM_UNAVAILABLE,
+      errorMessage = reason,
     )
   }
 

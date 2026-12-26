@@ -117,6 +117,18 @@ data class CastMemberDto(
   val profileUrl: String? = null,
 )
 
+data class VideoQualityVariantDto(
+  val assetId: String = "",
+  val qualityLabel: String = "HD",
+  val fileName: String = "",
+  val fileSizeBytes: Long = 0L,
+  val durationSeconds: Int = 0,
+  val codec: String = "",
+  val isDefault: Boolean = false,
+  val telegramChannelId: String? = null,
+  val deliveredMessageId: Long? = null,
+)
+
 data class MovieDto(
   val id: String,
   val title: String,
@@ -140,6 +152,7 @@ data class MovieDto(
   val director: String = "",
   val telegramChannelId: String? = null,
   val deliveredMessageId: Long? = null,
+  val videoQualities: List<VideoQualityVariantDto> = emptyList(),
 )
 
 data class MoviesListResponseDto(
@@ -154,6 +167,8 @@ data class MovieDetailResponseDto(
 
 data class DownloadManifestDto(
   val movieId: String,
+  val assetId: String = "",
+  val selectedQuality: String = "",
   val fileName: String,
   val mimeType: String,
   val fileSizeBytes: Long,
@@ -162,6 +177,7 @@ data class DownloadManifestDto(
   val telegramChannelId: String = "",
   val deliveredMessageId: Long = 0L,
   val deliveryState: String = "CATALOGUE_ONLY",
+  val qualities: List<VideoQualityVariantDto> = emptyList(),
 )
 
 data class TdlibParamsResponseDto(

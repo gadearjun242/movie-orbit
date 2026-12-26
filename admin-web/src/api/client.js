@@ -104,6 +104,19 @@ export const adminApi = {
     apiRequest(`/admin/tmdb/import/${encodeURIComponent(tmdbId)}`, { method: 'POST', body: opts }),
   listAssets: () => apiRequest('/admin/assets'),
   registerAsset: (body) => apiRequest('/admin/assets', { method: 'POST', body }),
+  updateAsset: (assetId, body) =>
+    apiRequest(`/admin/assets/${encodeURIComponent(assetId)}`, { method: 'PATCH', body }),
+  linkMovieAsset: (movieId, body) =>
+    apiRequest(`/admin/movies/${encodeURIComponent(movieId)}/assets`, { method: 'POST', body }),
+  unlinkMovieAsset: (movieId, assetId) =>
+    apiRequest(`/admin/movies/${encodeURIComponent(movieId)}/assets/${encodeURIComponent(assetId)}`, {
+      method: 'DELETE'
+    }),
+  setDefaultAsset: (assetId) =>
+    apiRequest(`/admin/assets/${encodeURIComponent(assetId)}`, {
+      method: 'PATCH',
+      body: { isDefault: true }
+    }),
   syncAssets: () => apiRequest('/admin/assets/sync', { method: 'POST' }),
   deleteAsset: (assetId) => apiRequest(`/admin/assets/${encodeURIComponent(assetId)}`, { method: 'DELETE' }),
   listDeliveries: () => apiRequest('/admin/deliveries'),

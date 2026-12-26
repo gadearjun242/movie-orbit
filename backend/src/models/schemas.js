@@ -138,10 +138,25 @@ const MovieAssetSchema = new Schema(
     durationSeconds: { type: Number, default: 0 },
     sha256Checksum: { type: String, default: '' },
     qualityLabel: { type: String, default: 'HD' },
+    isDefault: { type: Boolean, default: false },
+    codec: { type: String, default: '' },
+    resolution: { type: String, default: '' },
+    bitrateKbps: { type: Number, default: 0 },
     matchStatus: { type: String, enum: ['UNMATCHED', 'SUGGESTED', 'LINKED'], default: 'UNMATCHED' },
     suggestedTmdbId: { type: Number, default: null }
   },
   { timestamps: true, collection: 'movie_assets' }
+);
+
+const DeliveredVariantSchema = new Schema(
+  {
+    assetId: { type: String, required: true },
+    qualityLabel: { type: String, default: 'HD' },
+    telegramChannelId: { type: String, required: true },
+    deliveredMessageId: { type: Number, required: true },
+    deliveredAt: { type: Date, default: Date.now }
+  },
+  { _id: false }
 );
 
 const UserMovieDeliverySchema = new Schema(
@@ -151,6 +166,7 @@ const UserMovieDeliverySchema = new Schema(
     assetId: { type: String, required: true },
     telegramChannelId: { type: String, required: true },
     deliveredMessageId: { type: Number, default: null },
+    deliveredVariants: { type: [DeliveredVariantSchema], default: [] },
     state: { type: String, enum: ['QUEUED', 'DELIVERING', 'DELIVERED', 'FAILED'], default: 'QUEUED' },
     attempts: { type: Number, default: 0 },
     nextAttemptAt: { type: Date, default: Date.now },

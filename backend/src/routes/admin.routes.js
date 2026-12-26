@@ -14,6 +14,11 @@ import {
 } from '../services/fcmService.js';
 import { callTelegramBotApi, extractSourcePostMedia } from '../services/telegramBotService.js';
 import { fetchTmdbMovieById, searchTmdbMovies } from '../services/tmdbService.js';
+import {
+  inferQualityFromFileName,
+  normalizeQualityLabel,
+  sortAssetsByQuality
+} from '../utils/videoQuality.js';
 
 const AdminAuthSchema = z.object({
   email: z.string().email().max(120),
@@ -51,7 +56,8 @@ const MovieUpsertSchema = z.object({
   status: z.enum(['DRAFT', 'PUBLISHED', 'UNAVAILABLE', 'ARCHIVED']).optional(),
   isFeatured: z.boolean().optional(),
   adminApproved: z.boolean().optional(),
-  assetId: z.string().max(64).optional()
+  assetId: z.string().max(64).optional(),
+  assetIds: z.array(z.string().max(64)).max(20).optional()
 });
 
 const ManualAssetSchema = z.object({
@@ -64,7 +70,37 @@ const ManualAssetSchema = z.object({
   fileSizeBytes: z.number().min(0).optional(),
   durationSeconds: z.number().int().min(0).optional(),
   qualityLabel: z.string().max(32).optional(),
+  codec: z.string().max(40).optional(),
+  resolution: z.string().max(32).optional(),
+  isDefault: z.boolean().optional(),
   movieId: z.string().max(64).optional()
+});
+
+const AssetUpdateSchema = z.object({
+  qualityLabel: z.string().min(1).max(32).optional(),
+  fileName: z.string().min(1).max(260).optional(),
+  mimeType: z.string().max(80).optional(),
+  fileSizeBytes: z.number().min(0).optional(),
+  durationSeconds: z.number().int().min(0).optional(),
+  codec: z.string().max(40).optional(),
+  resolution: z.string().max(32).optional(),
+  isDefault: z.boolean().optional(),
+  movieId: z.string().max(64).optional()
+});
+
+const LinkMovieAssetSchema = z.object({
+  assetId: z.string().max(64).optional(),
+  qualityLabel: z.string().max(32).optional(),
+  isDefault: z.boolean().optional(),
+  sourceChatId: z.string().max(64).optional(),
+  sourceMessageId: z.number().int().min(1).optional(),
+  fileId: z.string().max(256).optional(),
+  fileUniqueId: z.string().max(256).optional(),
+  fileName: z.string().max(260).optional(),
+  mimeType: z.string().max(80).optional(),
+  fileSizeBytes: z.number().min(0).optional(),
+  durationSeconds: z.number().int().min(0).optional(),
+  codec: z.string().max(40).optional()
 });
 
 const UserStatusSchema = z.object({
@@ -299,8 +335,33 @@ export function createAdminRouter(env, store, authLimiter) {
 
   router.get('/movies', requireAnyAdmin, async (_req, res, next) => {
     try {
-      const movies = await store.listMovies();
-      return res.status(200).json({ movies });
+      const [movies, assets] = await Promise.all([store.listMovies(), store.listMovieAssets()]);
+      const assetsByMovie = new Map();
+      for (const a of assets) {
+        if (!a.movieId) continue;
+        const arr = assetsByMovie.get(a.movieId) || [];
+        arr.push(a);
+        assetsByMovie.set(a.movieId, arr);
+      }
+      const enriched = movies.map((m) => {
+        const linked = sortAssetsByQuality(assetsByMovie.get(m.publicId) || []);
+        return {
+          ...m,
+          qualityCount: linked.length,
+          qualities: linked.map((a) => ({
+            publicId: a.publicId,
+            assetId: a.publicId,
+            qualityLabel: normalizeQualityLabel(a.qualityLabel || inferQualityFromFileName(a.fileName)),
+            fileName: a.fileName,
+            fileSizeBytes: Number(a.fileSizeBytes || 0),
+            durationSeconds: Number(a.durationSeconds || 0),
+            sourceMessageId: Number(a.sourceMessageId || 0),
+            codec: a.codec || '',
+            isDefault: Boolean(a.isDefault)
+          }))
+        };
+      });
+      return res.status(200).json({ movies: enriched });
     } catch (err) {
       return next(err);
     }
@@ -308,7 +369,7 @@ export function createAdminRouter(env, store, authLimiter) {
 
   router.post('/movies', requireEditor, validateBody(MovieUpsertSchema), async (req, res, next) => {
     try {
-      const { assetId, ...moviePayload } = req.validatedBody;
+      const { assetId, assetIds, ...moviePayload } = req.validatedBody;
       for (const urlField of [moviePayload.posterUrl, moviePayload.backdropUrl, moviePayload.trailerUrl]) {
         if (urlField && !isSafeHttpUrl(urlField)) {
           return next(new ApiError(400, 'UNSAFE_URL', 'Media URLs must use public http or https hosts.'));
@@ -329,8 +390,12 @@ export function createAdminRouter(env, store, authLimiter) {
         ratingSource: moviePayload.tmdbId ? 'TMDB' : 'ADMIN',
         adminApproved: moviePayload.adminApproved ?? true
       });
-      if (assetId) {
-        await store.updateMovieAsset(assetId, { movieId: saved.publicId, matchStatus: 'LINKED' });
+      const toLink = new Set([
+        ...(assetId ? [assetId] : []),
+        ...(Array.isArray(assetIds) ? assetIds.filter(Boolean) : [])
+      ]);
+      for (const id of toLink) {
+        await store.updateMovieAsset(id, { movieId: saved.publicId, matchStatus: 'LINKED' });
       }
       const becamePublished =
         saved.status === 'PUBLISHED' && (!existingMovie || existingMovie.status !== 'PUBLISHED');
@@ -346,6 +411,112 @@ export function createAdminRouter(env, store, authLimiter) {
         summary: `${saved.title} (${saved.status})`
       });
       return res.status(200).json({ movie: saved });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/movies/:movieId/assets', requireEditor, validateBody(LinkMovieAssetSchema), async (req, res, next) => {
+    try {
+      const movie = await store.findMovieById(req.params.movieId);
+      if (!movie) {
+        return next(new ApiError(404, 'MOVIE_NOT_FOUND', 'Movie not found.'));
+      }
+      const body = req.validatedBody;
+      let asset;
+      if (body.assetId) {
+        const existing = store.findAssetById
+          ? await store.findAssetById(body.assetId)
+          : (await store.listMovieAssets()).find((a) => a.publicId === body.assetId);
+        if (!existing) {
+          return next(new ApiError(404, 'ASSET_NOT_FOUND', 'Channel asset not found.'));
+        }
+        const qualityLabel = normalizeQualityLabel(
+          body.qualityLabel || existing.qualityLabel || inferQualityFromFileName(existing.fileName)
+        );
+        asset = await store.updateMovieAsset(existing.publicId, {
+          movieId: movie.publicId,
+          matchStatus: 'LINKED',
+          qualityLabel,
+          ...(body.codec !== undefined ? { codec: body.codec.trim() } : {})
+        });
+      } else {
+        if (!body.sourceMessageId || !body.fileName?.trim()) {
+          return next(
+            new ApiError(400, 'ASSET_FIELDS_REQUIRED', 'Provide either an existing assetId or sourceMessageId + fileName.')
+          );
+        }
+        const sourceChatId = (body.sourceChatId || env.telegramSourceChannelId || '-100source').trim();
+        const qualityLabel = normalizeQualityLabel(
+          body.qualityLabel || inferQualityFromFileName(body.fileName)
+        );
+        asset = await store.createOrFindMovieAsset({
+          sourceChatId,
+          sourceMessageId: body.sourceMessageId,
+          fileId: body.fileId?.trim() || `tg_msg_${body.sourceMessageId}`,
+          fileUniqueId: body.fileUniqueId?.trim() || `uniq_${sourceChatId}_${body.sourceMessageId}`,
+          fileName: body.fileName.trim(),
+          mimeType: body.mimeType?.trim() || 'video/mp4',
+          fileSizeBytes: Number(body.fileSizeBytes || 0),
+          durationSeconds: Number(body.durationSeconds || 0),
+          qualityLabel,
+          codec: body.codec?.trim() || '',
+          movieId: movie.publicId,
+          matchStatus: 'LINKED'
+        });
+        if (asset.movieId !== movie.publicId || asset.qualityLabel !== qualityLabel) {
+          asset = await store.updateMovieAsset(asset.publicId, {
+            movieId: movie.publicId,
+            matchStatus: 'LINKED',
+            qualityLabel,
+            ...(body.fileSizeBytes ? { fileSizeBytes: Number(body.fileSizeBytes) } : {}),
+            ...(body.durationSeconds ? { durationSeconds: Number(body.durationSeconds) } : {}),
+            ...(body.codec !== undefined ? { codec: body.codec.trim() } : {})
+          });
+        }
+      }
+
+      if (body.isDefault && store.setDefaultMovieAsset && asset) {
+        asset = await store.setDefaultMovieAsset(movie.publicId, asset.publicId);
+      }
+
+      const linkedAssets = store.findAssetsForMovie
+        ? await store.findAssetsForMovie(movie.publicId)
+        : [asset].filter(Boolean);
+
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'MOVIE_ASSET_LINKED',
+        targetType: 'MOVIE',
+        targetId: movie.publicId,
+        summary: `Linked ${asset?.qualityLabel || 'HD'} (${asset?.fileName || asset?.publicId}) to ${movie.title}`
+      });
+
+      return res.status(200).json({ asset, assets: linkedAssets });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.delete('/movies/:movieId/assets/:assetId', requireEditor, async (req, res, next) => {
+    try {
+      const { movieId, assetId } = req.params;
+      const updated = store.unlinkMovieAsset
+        ? await store.unlinkMovieAsset(assetId)
+        : await store.updateMovieAsset(assetId, { movieId: '', matchStatus: 'UNMATCHED', isDefault: false });
+      if (!updated) {
+        return next(new ApiError(404, 'ASSET_NOT_FOUND', 'Channel asset not found.'));
+      }
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'MOVIE_ASSET_UNLINKED',
+        targetType: 'MOVIE',
+        targetId: movieId,
+        summary: `Unlinked asset ${assetId} from movie ${movieId}`
+      });
+      return res.status(200).json({ unlinked: true, asset: updated });
     } catch (err) {
       return next(err);
     }
@@ -464,6 +635,9 @@ export function createAdminRouter(env, store, authLimiter) {
     try {
       const body = req.validatedBody;
       const sourceChatId = (body.sourceChatId || env.telegramSourceChannelId || '-100source').trim();
+      const qualityLabel = normalizeQualityLabel(
+        body.qualityLabel || inferQualityFromFileName(body.fileName)
+      );
       const asset = await store.createOrFindMovieAsset({
         sourceChatId,
         sourceMessageId: body.sourceMessageId,
@@ -473,19 +647,68 @@ export function createAdminRouter(env, store, authLimiter) {
         mimeType: body.mimeType?.trim() || 'video/mp4',
         fileSizeBytes: Number(body.fileSizeBytes || 0),
         durationSeconds: Number(body.durationSeconds || 0),
-        qualityLabel: body.qualityLabel?.trim() || 'HD',
+        qualityLabel,
+        codec: body.codec?.trim() || '',
+        resolution: body.resolution?.trim() || '',
         movieId: body.movieId?.trim() || '',
         matchStatus: body.movieId?.trim() ? 'LINKED' : 'UNMATCHED'
       });
+      if (body.isDefault && body.movieId?.trim() && store.setDefaultMovieAsset) {
+        await store.setDefaultMovieAsset(body.movieId.trim(), asset.publicId);
+      }
       await store.createAuditLog({
         adminId: req.admin.publicId,
         adminEmail: req.admin.email,
         action: 'ASSET_REGISTERED',
         targetType: 'MOVIE_ASSET',
         targetId: asset.publicId,
-        summary: `Registered ${asset.fileName} (Msg #${asset.sourceMessageId})`
+        summary: `Registered ${asset.fileName} (${qualityLabel} · Msg #${asset.sourceMessageId})`
       });
       return res.status(201).json({ asset });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.patch('/assets/:assetId', requireEditor, validateBody(AssetUpdateSchema), async (req, res, next) => {
+    try {
+      const body = req.validatedBody;
+      const existing = store.findAssetById
+        ? await store.findAssetById(req.params.assetId)
+        : (await store.listMovieAssets()).find((a) => a.publicId === req.params.assetId);
+      if (!existing) {
+        return next(new ApiError(404, 'ASSET_NOT_FOUND', 'Channel asset not found.'));
+      }
+      const patch = {};
+      if (body.qualityLabel !== undefined) patch.qualityLabel = normalizeQualityLabel(body.qualityLabel);
+      if (body.fileName !== undefined) patch.fileName = body.fileName.trim();
+      if (body.mimeType !== undefined) patch.mimeType = body.mimeType.trim();
+      if (body.fileSizeBytes !== undefined) patch.fileSizeBytes = Number(body.fileSizeBytes);
+      if (body.durationSeconds !== undefined) patch.durationSeconds = Number(body.durationSeconds);
+      if (body.codec !== undefined) patch.codec = body.codec.trim();
+      if (body.resolution !== undefined) patch.resolution = body.resolution.trim();
+      if (body.movieId !== undefined) {
+        patch.movieId = body.movieId.trim();
+        patch.matchStatus = patch.movieId ? 'LINKED' : 'UNMATCHED';
+        if (!patch.movieId) patch.isDefault = false;
+      }
+
+      let updated = await store.updateMovieAsset(existing.publicId, patch);
+      const targetMovieId = updated?.movieId || existing.movieId;
+      if (body.isDefault === true && targetMovieId && store.setDefaultMovieAsset) {
+        updated = await store.setDefaultMovieAsset(targetMovieId, existing.publicId);
+      } else if (body.isDefault === false) {
+        updated = await store.updateMovieAsset(existing.publicId, { isDefault: false });
+      }
+      await store.createAuditLog({
+        adminId: req.admin.publicId,
+        adminEmail: req.admin.email,
+        action: 'ASSET_UPDATED',
+        targetType: 'MOVIE_ASSET',
+        targetId: existing.publicId,
+        summary: `Updated ${updated?.fileName || existing.publicId} (${updated?.qualityLabel || 'HD'})`
+      });
+      return res.status(200).json({ asset: updated });
     } catch (err) {
       return next(err);
     }

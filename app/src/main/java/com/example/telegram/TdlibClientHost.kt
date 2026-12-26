@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.TdApi
 
@@ -221,7 +222,13 @@ class TdlibClientHost(private val appContext: Context) {
     }
 
     return initMutex.withLock {
-      if (client != null && initializedApiId == apiId && initializedApiHash == cleanHash) {
+      val currentStage = _authStage.value
+      val canReuseExisting = client != null &&
+        initializedApiId == apiId &&
+        initializedApiHash == cleanHash &&
+        currentStage !is TdlibAuthStage.Uninitialized &&
+        currentStage !is TdlibAuthStage.Error
+      if (canReuseExisting) {
         return@withLock true
       }
 
@@ -267,11 +274,15 @@ class TdlibClientHost(private val appContext: Context) {
           }
         }
 
-        td.init()
-        td.awaitInit()
+        withTimeout(15_000L) {
+          td.init()
+          td.awaitInit()
+        }
         true
       } catch (t: Throwable) {
         Log.e(TAG, "Unable to initialize TDLib: ${t.message}", t)
+        runCatching { client?.close() }
+        client = null
         _authStage.value = TdlibAuthStage.Error(t.message ?: "Direct playback could not start on this device.")
         false
       }
@@ -307,7 +318,7 @@ class TdlibClientHost(private val appContext: Context) {
   private suspend fun refreshCurrentUserIdentity() {
     val td = client ?: return
     try {
-      val me = td.send(TdApi.GetMe())
+      val me = withTimeout(6_000L) { td.send(TdApi.GetMe()) }
       val fullName = listOfNotNull(
         me.firstName.takeIf { it.isNotBlank() },
         me.lastName.takeIf { it.isNotBlank() },
@@ -622,7 +633,9 @@ class TdlibClientHost(private val appContext: Context) {
 
       val minNeeded = minOf(clampedLen, INITIAL_READY_MIN_BYTES)
       val deadlineMs = System.currentTimeMillis() + 45_000L
+      val startedAtMs = System.currentTimeMillis()
       var lastPollMs = 0L
+      var lastKickMs = startedAtMs
 
       while (System.currentTimeMillis() < deadlineMs) {
         if (isCancelled()) {
@@ -648,6 +661,23 @@ class TdlibClientHost(private val appContext: Context) {
           runCatching { td.send(TdApi.GetFile(fileId)) }.getOrNull()?.let { f ->
             latestFiles[fileId] = f
             tracker.recordFileState(f)
+            val cursorDisplaced = f.local.downloadOffset != offset && avail < minNeeded
+            val downloadStopped = !f.local.isDownloadingActive && !f.local.isDownloadingCompleted
+            if (!f.local.canBeDownloaded && !f.local.isDownloadingCompleted) {
+              resolvedFileCache.entries.removeIf { it.value.fileId == fileId }
+              throw IOException("Telegram file is no longer downloadable.")
+            }
+            if ((downloadStopped || (cursorDisplaced && now - lastKickMs >= 1_200L)) && avail < minNeeded) {
+              lastKickMs = now
+              runCatching {
+                td.send(TdApi.DownloadFile(fileId, priority, offset, windowLimit, false))
+              }.getOrNull()?.let { kicked ->
+                latestFiles[fileId] = kicked
+                tracker.recordFileState(kicked)
+                tracker.activeCursorStart = offset
+                tracker.activeCursorEnd = offset + windowLimit
+              }
+            }
           }
         }
         delay(50L)
@@ -678,7 +708,9 @@ class TdlibClientHost(private val appContext: Context) {
     } else {
       readCursorEnd + STREAM_WINDOW_BYTES
     }
-    if (tracker.activeCursorStart <= readCursorEnd &&
+    val isActivelyDownloading = latestFiles[fileId]?.local?.isDownloadingActive == true
+    if (isActivelyDownloading &&
+      tracker.activeCursorStart <= readCursorEnd &&
       tracker.activeCursorEnd >= desiredWindowEnd - (1024L * 1024L)
     ) {
       return
@@ -691,6 +723,9 @@ class TdlibClientHost(private val appContext: Context) {
     scope.launch {
       runCatching {
         td.send(TdApi.DownloadFile(fileId, priority, readCursorEnd, nextLimit, false))
+      }.getOrNull()?.let { started ->
+        latestFiles[fileId] = started
+        tracker.recordFileState(started)
       }
     }
   }

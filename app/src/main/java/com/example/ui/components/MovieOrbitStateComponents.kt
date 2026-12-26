@@ -508,20 +508,20 @@ fun WhyTelegramBottomSheet(onDismiss: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Icon(imageVector = Icons.Filled.Lock, contentDescription = null, tint = MoSuccess)
-        Text("Why Telegram & Personal Channels?", style = MaterialTheme.typography.headlineSmall)
+        Text("Why connect Telegram?", style = MaterialTheme.typography.headlineSmall)
       }
       Text(
-        text = "1. Sign-in uses official Telegram verification so you never enter your Telegram password or login code into a MovieOrbit form.",
+        text = "1. Sign in once with your phone number or the Telegram app. Your login stays safely locked on your phone.",
         style = MaterialTheme.typography.bodyMedium,
         color = MoTextSecondary,
       )
       Text(
-        text = "2. With your explicit consent, MovieOrbit creates one private channel belonging only to you so your chosen movies are easy to watch anytime.",
+        text = "2. Movies play and download straight to your phone, so playback stays fast and private.",
         style = MaterialTheme.typography.bodyMedium,
         color = MoTextSecondary,
       )
       Text(
-        text = "3. Your session stays encrypted on this device, and your personal Telegram chats and messages are never accessed.",
+        text = "3. MovieOrbit sets up one private movie space just for you. We never read your personal chats or messages.",
         style = MaterialTheme.typography.bodyMedium,
         color = MoTextSecondary,
       )

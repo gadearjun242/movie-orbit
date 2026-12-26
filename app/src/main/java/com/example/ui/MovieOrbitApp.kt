@@ -52,9 +52,7 @@ import com.example.ui.screens.library.FavoritesScreen
 import com.example.ui.screens.library.MyPreferencesScreen
 import com.example.ui.screens.library.ProfileScreen
 import com.example.ui.screens.library.WatchHistoryScreen
-import com.example.ui.screens.onboarding.OnboardingStepOneScreen
-import com.example.ui.screens.onboarding.OnboardingStepThreeScreen
-import com.example.ui.screens.onboarding.OnboardingStepTwoScreen
+import com.example.ui.screens.onboarding.OnboardingFlowScreen
 import com.example.ui.screens.onboarding.SplashScreen
 import com.example.ui.screens.player.MoviePlayerScreen
 import com.example.ui.screens.settings.AboutMovieOrbitScreen
@@ -105,6 +103,8 @@ fun MovieOrbitApp(
   val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
   val isSearchingRemote by viewModel.isSearchingRemote.collectAsStateWithLifecycle()
   val isOffline by viewModel.isOffline.collectAsStateWithLifecycle()
+  val isSettingUpChannel by viewModel.isSettingUpChannel.collectAsStateWithLifecycle()
+  val channelSetupError by viewModel.channelSetupError.collectAsStateWithLifecycle()
   val notificationPermissionRequested by viewModel.notificationPermissionRequested.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val uriHandler = LocalUriHandler.current
@@ -295,9 +295,13 @@ fun MovieOrbitApp(
         }
 
         composable(MovieOrbitRoutes.ONBOARDING_1) {
-          OnboardingStepOneScreen(
-            onNext = { navController.navigate(MovieOrbitRoutes.ONBOARDING_2) },
+          OnboardingFlowScreen(
+            initialPage = 0,
             onSkip = {
+              viewModel.completeOnboarding()
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
+            },
+            onConnectTelegram = {
               viewModel.completeOnboarding()
               navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
             },
@@ -305,9 +309,13 @@ fun MovieOrbitApp(
         }
 
         composable(MovieOrbitRoutes.ONBOARDING_2) {
-          OnboardingStepTwoScreen(
-            onNext = { navController.navigate(MovieOrbitRoutes.ONBOARDING_3) },
+          OnboardingFlowScreen(
+            initialPage = 1,
             onSkip = {
+              viewModel.completeOnboarding()
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
+            },
+            onConnectTelegram = {
               viewModel.completeOnboarding()
               navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
             },
@@ -315,8 +323,13 @@ fun MovieOrbitApp(
         }
 
         composable(MovieOrbitRoutes.ONBOARDING_3) {
-          OnboardingStepThreeScreen(
-            onContinueWithTelegram = {
+          OnboardingFlowScreen(
+            initialPage = 2,
+            onSkip = {
+              viewModel.completeOnboarding()
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
+            },
+            onConnectTelegram = {
               viewModel.completeOnboarding()
               navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN)
             },
@@ -335,14 +348,15 @@ fun MovieOrbitApp(
                 navController.navigate(MovieOrbitRoutes.ONBOARDING_3)
               }
             },
-            onStartTelegramSignIn = viewModel::startTelegramSignIn,
             onCheckTelegramLoginNow = viewModel::checkTelegramLoginNow,
-            onReopenTelegramBot = viewModel::reopenTelegramBotLink,
             onCancelTelegramSignIn = viewModel::cancelTelegramSignIn,
             onStartPhoneCodeSignIn = viewModel::startPhoneCodeSignIn,
+            onRequestQrAuth = viewModel::startTdlibQrAuth,
+            onOpenTelegramLink = { link -> runCatching { uriHandler.openUri(link) } },
             onSubmitPhone = viewModel::submitTdlibPhone,
             onSubmitCode = viewModel::submitTdlibCode,
             onSubmitPassword = viewModel::submitTdlibPassword,
+            onContinueWhenReady = viewModel::advanceOrRetryTelegramReady,
             onOpenPrivacy = { navController.navigate(MovieOrbitRoutes.ABOUT_MOVIEORBIT) },
             onOpenTerms = { navController.navigate(MovieOrbitRoutes.ABOUT_MOVIEORBIT) },
           )
@@ -371,9 +385,16 @@ fun MovieOrbitApp(
             backendStatus = backendStatus,
             pairingNonce = activePairingNonce,
             tdlibStage = tdlibAuthStage,
+            isSettingUpAutomatically = isSettingUpChannel,
+            autoSetupError = channelSetupError,
             onBackClick = {
               if (!navController.popBackStack()) {
                 navController.navigate(MovieOrbitRoutes.TELEGRAM_CONNECTED)
+              }
+            },
+            onConnectTelegramClick = {
+              navController.navigate(MovieOrbitRoutes.TELEGRAM_SIGN_IN) {
+                launchSingleTop = true
               }
             },
             onCreatePersonalChannel = { consentAccepted ->
@@ -393,11 +414,6 @@ fun MovieOrbitApp(
                 popUpTo(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) { inclusive = true }
               }
             },
-            onInitializeTdlib = viewModel::initializeTdlibDeviceSession,
-            onRequestTdlibQr = viewModel::startTdlibQrAuth,
-            onSubmitTdlibPhone = viewModel::submitTdlibPhone,
-            onSubmitTdlibCode = viewModel::submitTdlibCode,
-            onSubmitTdlibPassword = viewModel::submitTdlibPassword,
             onAutoCreateChannelViaTdlib = {
               viewModel.createAndPairChannelViaTdlib {
                 navController.navigate(MovieOrbitRoutes.SETUP_COMPLETE) {
@@ -570,7 +586,6 @@ fun MovieOrbitApp(
             movie = movie,
             activeAds = activeAds,
             resolveSource = viewModel::resolvePlaybackSource,
-            resolveHttpFallback = viewModel::resolveHttpFallbackSource,
             loadInitialProgressMs = viewModel::loadInitialProgressMs,
             loadAdSessionState = viewModel::loadAdSessionState,
             saveAdSessionState = viewModel::saveAdSessionState,
@@ -579,6 +594,11 @@ fun MovieOrbitApp(
             onAdEvent = viewModel::recordAdEvent,
             onSetupDirectStreamingClick = {
               navController.navigate(MovieOrbitRoutes.TELEGRAM_ACCOUNT) {
+                launchSingleTop = true
+              }
+            },
+            onSetupPersonalChannelClick = {
+              navController.navigate(MovieOrbitRoutes.PERSONAL_CHANNEL_SETUP) {
                 launchSingleTop = true
               }
             },

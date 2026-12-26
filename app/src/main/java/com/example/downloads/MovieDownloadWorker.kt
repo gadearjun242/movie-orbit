@@ -34,9 +34,7 @@ import com.example.security.DeviceCryptoVault
 import com.example.sync.SyncOutboxWorker
 import com.example.telegram.TdlibAuthStage
 import com.example.telegram.TdlibClientHost
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
@@ -47,7 +45,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Request
 import org.json.JSONObject
 
 object DownloadProgressFormatter {
@@ -264,235 +261,134 @@ class MovieDownloadWorker(
 
       var lastNotifUpdateMs = 0L
 
-      // Primary path: direct TDLib parallel MTProto download when device Telegram session is ready
-      var tdlibHandled = false
-      if (tdlibHost.isReady() && channelIdLong != null && manifest.deliveredMessageId > 0L) {
-        try {
-          val tdFile = tdlibHost.resolveChannelVideoFile(channelIdLong, manifest.deliveredMessageId)
-          val totalBytes = maxOf(tdFile.totalSize, expectedSize)
+      // Device-only path: direct TDLib parallel MTProto download (never routed through backend server)
+      if (!tdlibHost.isReady()) {
+        val msg = "Connect your Telegram account directly on this device to download $movieTitle."
+        upsertRecord(
+          movieId = movieId,
+          title = movieTitle,
+          localFilePath = if (partFile.exists()) partFile.absolutePath else "",
+          checksum = manifest.sha256Checksum,
+          downloadedBytes = existingBytes,
+          totalBytes = expectedSize,
+          status = "FAILED",
+          posterUrl = posterUrl,
+          speedBytesPerSec = 0L,
+          errorMessage = msg,
+        )
+        cancelProgressNotification(movieId)
+        postStatusNotification(
+          movieId = movieId,
+          title = "Direct Telegram connection required",
+          body = msg,
+          deepLinkUri = "movieorbit://telegram",
+          useAlertsChannel = true,
+        )
+        return@withContext Result.failure()
+      }
 
-          tdlibHost.downloadFileToPartFile(
-            fileId = tdFile.fileId,
-            totalSize = totalBytes,
-            partFile = partFile,
-            existingBytes = existingBytes,
-            isStopped = { isStopped },
-            onProgress = { downloaded, total, speedBps ->
-              val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 99) else 0
-              upsertRecord(
+      if (channelIdLong == null || manifest.deliveredMessageId <= 0L) {
+        val msg = "Deliver $movieTitle to your personal Telegram channel first, then retry download."
+        upsertRecord(
+          movieId = movieId,
+          title = movieTitle,
+          localFilePath = if (partFile.exists()) partFile.absolutePath else "",
+          checksum = manifest.sha256Checksum,
+          downloadedBytes = existingBytes,
+          totalBytes = expectedSize,
+          status = "FAILED",
+          posterUrl = posterUrl,
+          speedBytesPerSec = 0L,
+          errorMessage = msg,
+        )
+        cancelProgressNotification(movieId)
+        postStatusNotification(
+          movieId = movieId,
+          title = "Download pending delivery",
+          body = msg,
+          deepLinkUri = "movieorbit://movie/$movieId",
+        )
+        return@withContext Result.failure()
+      }
+
+      val tdFile = tdlibHost.resolveChannelVideoFile(channelIdLong, manifest.deliveredMessageId)
+      val totalBytes = maxOf(tdFile.totalSize, expectedSize)
+
+      tdlibHost.downloadFileToPartFile(
+        fileId = tdFile.fileId,
+        totalSize = totalBytes,
+        partFile = partFile,
+        existingBytes = existingBytes,
+        isStopped = { isStopped },
+        onProgress = { downloaded, total, speedBps ->
+          val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 99) else 0
+          upsertRecord(
+            movieId = movieId,
+            title = movieTitle,
+            localFilePath = partFile.absolutePath,
+            checksum = manifest.sha256Checksum,
+            downloadedBytes = downloaded,
+            totalBytes = total,
+            status = "DOWNLOADING",
+            posterUrl = posterUrl,
+            speedBytesPerSec = speedBps,
+            errorMessage = "",
+          )
+          val now = System.currentTimeMillis()
+          if (now - lastNotifUpdateMs >= NOTIFICATION_UPDATE_INTERVAL_MS) {
+            lastNotifUpdateMs = now
+            setForeground(
+              createForegroundInfo(
                 movieId = movieId,
                 title = movieTitle,
-                localFilePath = partFile.absolutePath,
-                checksum = manifest.sha256Checksum,
+                progressPercent = pct,
                 downloadedBytes = downloaded,
                 totalBytes = total,
-                status = "DOWNLOADING",
-                posterUrl = posterUrl,
                 speedBytesPerSec = speedBps,
-                errorMessage = "",
               )
-              val now = System.currentTimeMillis()
-              if (now - lastNotifUpdateMs >= NOTIFICATION_UPDATE_INTERVAL_MS) {
-                lastNotifUpdateMs = now
-                setForeground(
-                  createForegroundInfo(
-                    movieId = movieId,
-                    title = movieTitle,
-                    progressPercent = pct,
-                    downloadedBytes = downloaded,
-                    totalBytes = total,
-                    speedBytesPerSec = speedBps,
-                  )
-                )
-              }
-            },
-          )
-          tdlibHandled = true
-
-          if (manifest.sha256Checksum.isNotBlank()) {
-            val actualDigest = computeSha256(partFile)
-            if (!actualDigest.equals(manifest.sha256Checksum, ignoreCase = true)) {
-              partFile.delete()
-              upsertRecord(
-                movieId = movieId,
-                title = movieTitle,
-                localFilePath = "",
-                checksum = manifest.sha256Checksum,
-                downloadedBytes = 0L,
-                totalBytes = totalBytes,
-                status = "FAILED",
-                posterUrl = posterUrl,
-                speedBytesPerSec = 0L,
-                errorMessage = "File verification failed. Please retry.",
-              )
-              cancelProgressNotification(movieId)
-              return@withContext Result.failure()
-            }
-          }
-
-          if (finalFile.exists()) finalFile.delete()
-          if (!partFile.renameTo(finalFile)) {
-            partFile.copyTo(finalFile, overwrite = true)
-            partFile.delete()
-          }
-          tdlibHost.deleteTdlibCacheFile(tdFile.fileId)
-
-          val finalSize = finalFile.length()
-          finalizeSuccess(
-            movieId = movieId,
-            movieTitle = movieTitle,
-            finalFile = finalFile,
-            checksum = manifest.sha256Checksum,
-            finalSize = finalSize,
-            posterUrl = posterUrl,
-          )
-          return@withContext Result.success()
-        } catch (ce: CancellationException) {
-          throw ce
-        } catch (_: Exception) {
-          if (tdlibHandled) throw IllegalStateException("TDLib finalization failed")
-          // Fall through seamlessly to HTTP Byte-Range proxy fallback
-        }
-      }
-
-      // HTTP Byte-Range fallback when TDLib is not directly authorized or unavailable
-      val downloadClient = networkClient.okHttpClient.newBuilder()
-        .readTimeout(120, TimeUnit.SECONDS)
-        .build()
-
-      val currentPartBytes = if (partFile.exists()) partFile.length() else 0L
-      val reqBuilder = Request.Builder().url(manifest.streamUrl)
-      if (currentPartBytes > 0L) {
-        reqBuilder.header("Range", "bytes=$currentPartBytes-")
-      }
-
-      downloadClient.newCall(reqBuilder.build()).execute().use { response ->
-        if (!response.isSuccessful && response.code != 206) {
-          return@use if (response.code in 500..599) Result.retry() else {
-            upsertRecord(
-              movieId = movieId,
-              title = movieTitle,
-              localFilePath = if (partFile.exists()) partFile.absolutePath else "",
-              checksum = manifest.sha256Checksum,
-              downloadedBytes = currentPartBytes,
-              totalBytes = expectedSize,
-              status = "FAILED",
-              posterUrl = posterUrl,
-              speedBytesPerSec = 0L,
-              errorMessage = "Server responded HTTP ${response.code}",
             )
-            cancelProgressNotification(movieId)
-            Result.failure()
           }
-        }
+        },
+      )
 
-        val append = response.code == 206 && currentPartBytes > 0L
-        val responseBody = response.body ?: return@use Result.retry()
-        val totalBytes = if (expectedSize > 0L) {
-          expectedSize
-        } else {
-          val len = responseBody.contentLength()
-          if (len > 0L) (if (append) currentPartBytes + len else len) else 0L
-        }
-
-        var downloaded = if (append) currentPartBytes else 0L
-        var lastUiUpdateMs = 0L
-        var speedWindowStartMs = System.currentTimeMillis()
-        var speedWindowStartBytes = downloaded
-        var currentSpeedBps = 0L
-        val buffer = ByteArray(256 * 1024)
-
-        responseBody.byteStream().use { input ->
-          BufferedOutputStream(FileOutputStream(partFile, append), 256 * 1024).use { output ->
-            while (true) {
-              if (isStopped) {
-                output.flush()
-                throw CancellationException("Download paused or cancelled")
-              }
-              val read = input.read(buffer)
-              if (read == -1) break
-              output.write(buffer, 0, read)
-              downloaded += read
-
-              val now = System.currentTimeMillis()
-              val elapsedMs = (now - speedWindowStartMs).coerceAtLeast(1L)
-              if (elapsedMs >= 1_000L) {
-                currentSpeedBps = ((downloaded - speedWindowStartBytes) * 1_000L) / elapsedMs
-                speedWindowStartMs = now
-                speedWindowStartBytes = downloaded
-              }
-              if (now - lastUiUpdateMs >= 450L) {
-                lastUiUpdateMs = now
-                val pct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
-                upsertRecord(
-                  movieId = movieId,
-                  title = movieTitle,
-                  localFilePath = partFile.absolutePath,
-                  checksum = manifest.sha256Checksum,
-                  downloadedBytes = downloaded,
-                  totalBytes = totalBytes,
-                  status = "DOWNLOADING",
-                  posterUrl = posterUrl,
-                  speedBytesPerSec = currentSpeedBps.coerceAtLeast(0L),
-                  errorMessage = "",
-                )
-                if (now - lastNotifUpdateMs >= NOTIFICATION_UPDATE_INTERVAL_MS) {
-                  lastNotifUpdateMs = now
-                  setForeground(
-                    createForegroundInfo(
-                      movieId = movieId,
-                      title = movieTitle,
-                      progressPercent = pct,
-                      downloadedBytes = downloaded,
-                      totalBytes = totalBytes,
-                      speedBytesPerSec = currentSpeedBps.coerceAtLeast(0L),
-                    )
-                  )
-                }
-              }
-            }
-            output.flush()
-          }
-        }
-
-        if (manifest.sha256Checksum.isNotBlank()) {
-          val actualDigest = computeSha256(partFile)
-          if (!actualDigest.equals(manifest.sha256Checksum, ignoreCase = true)) {
-            partFile.delete()
-            upsertRecord(
-              movieId = movieId,
-              title = movieTitle,
-              localFilePath = "",
-              checksum = manifest.sha256Checksum,
-              downloadedBytes = 0L,
-              totalBytes = totalBytes,
-              status = "FAILED",
-              posterUrl = posterUrl,
-              speedBytesPerSec = 0L,
-              errorMessage = "File verification failed. Please retry.",
-            )
-            cancelProgressNotification(movieId)
-            return@use Result.failure()
-          }
-        }
-
-        if (finalFile.exists()) finalFile.delete()
-        if (!partFile.renameTo(finalFile)) {
-          partFile.copyTo(finalFile, overwrite = true)
+      if (manifest.sha256Checksum.isNotBlank()) {
+        val actualDigest = computeSha256(partFile)
+        if (!actualDigest.equals(manifest.sha256Checksum, ignoreCase = true)) {
           partFile.delete()
+          upsertRecord(
+            movieId = movieId,
+            title = movieTitle,
+            localFilePath = "",
+            checksum = manifest.sha256Checksum,
+            downloadedBytes = 0L,
+            totalBytes = totalBytes,
+            status = "FAILED",
+            posterUrl = posterUrl,
+            speedBytesPerSec = 0L,
+            errorMessage = "File verification failed. Please retry.",
+          )
+          cancelProgressNotification(movieId)
+          return@withContext Result.failure()
         }
-
-        val finalSize = finalFile.length()
-        finalizeSuccess(
-          movieId = movieId,
-          movieTitle = movieTitle,
-          finalFile = finalFile,
-          checksum = manifest.sha256Checksum,
-          finalSize = finalSize,
-          posterUrl = posterUrl,
-        )
-        Result.success()
       }
+
+      if (finalFile.exists()) finalFile.delete()
+      if (!partFile.renameTo(finalFile)) {
+        partFile.copyTo(finalFile, overwrite = true)
+        partFile.delete()
+      }
+      tdlibHost.deleteTdlibCacheFile(tdFile.fileId)
+
+      val finalSize = finalFile.length()
+      finalizeSuccess(
+        movieId = movieId,
+        movieTitle = movieTitle,
+        finalFile = finalFile,
+        checksum = manifest.sha256Checksum,
+        finalSize = finalSize,
+        posterUrl = posterUrl,
+      )
+      Result.success()
     } catch (_: CancellationException) {
       cancelProgressNotification(movieId)
       val currentRecord = runCatching { db.downloadRecordDao().findByMovieId(movieId) }.getOrNull()

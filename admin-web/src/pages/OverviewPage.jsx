@@ -1,7 +1,21 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useOutletContext } from 'react-router-dom';
 import { adminApi } from '../api/client.js';
 import { useAuth } from '../context/AuthContext.jsx';
+import {
+  IconAds,
+  IconBell,
+  IconDeliveries,
+  IconLayers,
+  IconMovies,
+  IconPlus,
+  IconRefresh,
+  IconSparkles,
+  IconTelegram,
+  IconUsers
+} from '../components/Icons.jsx';
+import QualityBadge, { normalizeQuality, qualityRank } from '../components/QualityBadge.jsx';
+import { KpiSkeletonGrid } from '../components/Skeleton.jsx';
 
 export default function OverviewPage() {
   const { readiness } = useAuth();
@@ -11,6 +25,7 @@ export default function OverviewPage() {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [overview, setOverview] = useState(null);
+  const [assets, setAssets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [runningRecs, setRunningRecs] = useState(false);
   const [error, setError] = useState('');
@@ -19,8 +34,12 @@ export default function OverviewPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await adminApi.getOverview(fromDate, toDate);
+      const [data, astRes] = await Promise.all([
+        adminApi.getOverview(fromDate, toDate),
+        adminApi.listAssets().catch(() => ({ assets: [] }))
+      ]);
       setOverview(data);
+      setAssets(astRes.assets || []);
       refreshBadges();
     } catch (err) {
       setError(err.message || 'Failed to load overview metrics.');
@@ -33,6 +52,20 @@ export default function OverviewPage() {
     loadOverview();
   }, [loadOverview]);
 
+  const qualityBreakdown = useMemo(() => {
+    const counts = new Map();
+    for (const a of assets) {
+      if (a.matchStatus !== 'LINKED' && !a.movieId) continue;
+      const label = normalizeQuality(a.qualityLabel);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => qualityRank(b.label) - qualityRank(a.label));
+  }, [assets]);
+
+  const linkedQualityTotal = qualityBreakdown.reduce((acc, q) => acc + q.count, 0);
+
   async function handleRunQuickRecommendations() {
     setRunningRecs(true);
     try {
@@ -42,7 +75,7 @@ export default function OverviewPage() {
         includeContinueWatching: true
       });
       showToast(
-        `Sent ${res.sent ?? 0} personalized recommendation alert(s) (${res.fcmDispatched ?? 0} live FCM pushes).`
+        `Sent ${res.sent ?? 0} personalized alert(s) (${res.fcmDispatched ?? 0} live FCM pushes).`
       );
       await loadOverview();
     } catch (err) {
@@ -61,12 +94,11 @@ export default function OverviewPage() {
   const integrations = readiness?.integrations || overview?.diagnostics || {};
   const topMovies = analytics.popularMovies || [];
   const topGenres = analytics.popularGenres || [];
-  const topInterests = analytics.topUserInterests || [];
   const adPerf = analytics.ads || {};
 
   const maxViews = Math.max(1, ...topMovies.map((m) => m.views || m.unique24hViewers || 0));
   const maxGenreCount = Math.max(1, ...topGenres.map((g) => g.count || 0));
-  const maxInterestCount = Math.max(1, ...topInterests.map((g) => g.count || 0));
+  const maxQualityCount = Math.max(1, ...qualityBreakdown.map((q) => q.count));
 
   return (
     <div className="panel-stack">
@@ -85,7 +117,8 @@ export default function OverviewPage() {
         </div>
         <div className="action-row">
           <button type="button" className="btn-primary small" onClick={() => navigate('/movies/new')}>
-            + Add Movie
+            <IconPlus size={14} />
+            <span>Add Movie</span>
           </button>
           <button
             type="button"
@@ -93,76 +126,144 @@ export default function OverviewPage() {
             disabled={runningRecs}
             onClick={handleRunQuickRecommendations}
           >
-            {runningRecs ? 'Dispatching...' : 'Send Personalized Picks'}
+            <IconSparkles size={14} />
+            <span>{runningRecs ? 'Sending...' : 'Send Picks'}</span>
           </button>
           <button type="button" className="btn-secondary small" onClick={loadOverview} disabled={loading}>
-            {loading ? 'Refreshing...' : 'Refresh'}
+            <IconRefresh size={14} />
+            <span>Refresh</span>
           </button>
         </div>
       </div>
 
-      <section className="kpi-grid" aria-label="Catalogue and User KPIs">
-        <button type="button" className="card kpi-card" onClick={() => navigate('/movies')}>
-          <div className="kpi-label">Published Movies</div>
-          <div className="kpi-value">{kpis.publishedMovies ?? 0}</div>
-          <div className="kpi-sub">{kpis.draftMovies ?? 0} drafts pending</div>
-        </button>
-        <button type="button" className="card kpi-card" onClick={() => navigate('/ingestion')}>
-          <div className="kpi-label">Unmatched Videos</div>
-          <div className="kpi-value">{kpis.unmatchedAssets ?? 0}</div>
-          <div className="kpi-sub">Source Telegram channel</div>
-        </button>
-        <button type="button" className="card kpi-card" onClick={() => navigate('/deliveries')}>
-          <div className="kpi-label">Channel Deliveries</div>
-          <div className="kpi-value">{deliveriesSummary.delivered ?? 0}</div>
-          <div className="kpi-sub">
-            {deliveriesSummary.queued ?? 0} queued · {deliveriesSummary.failed ?? 0} failed
-          </div>
-        </button>
-        <button type="button" className="card kpi-card" onClick={() => navigate('/users')}>
-          <div className="kpi-label">Total / Active Users</div>
-          <div className="kpi-value">
-            {userStats.totalRegistered ?? 0} / {userStats.activeLast7Days ?? 0}
-          </div>
-          <div className="kpi-sub">{kpis.linkedChannels ?? 0} linked channels</div>
-        </button>
-        <div className="card kpi-card" style={{ cursor: 'default' }}>
-          <div className="kpi-label">Views &amp; Downloads</div>
-          <div className="kpi-value">
-            {engagement.totalViews ?? 0} / {engagement.totalDownloads ?? 0}
-          </div>
-          <div className="kpi-sub">{engagement.completionRatePercent ?? 0}% completion rate</div>
-        </div>
-        <button type="button" className="card kpi-card" onClick={() => navigate('/notifications')}>
-          <div className="kpi-label">Push-Ready Devices</div>
-          <div className="kpi-value">{notifSummary.registeredTokens ?? kpis.pushReadyDevices ?? 0}</div>
-          <div className="kpi-sub">{notifSummary.optedInUsers ?? 0} opted-in users</div>
-        </button>
-        <button type="button" className="card kpi-card" onClick={() => navigate('/ads')}>
-          <div className="kpi-label">Active Ad Campaigns</div>
-          <div className="kpi-value">{kpis.activeAds ?? 0}</div>
-          <div className="kpi-sub">{adPerf.ctrPercent ?? 0}% overall CTR</div>
-        </button>
-      </section>
+      {loading && !overview ? (
+        <KpiSkeletonGrid count={7} />
+      ) : (
+        <section className="kpi-grid" aria-label="Catalogue and User KPIs">
+          <button type="button" className="card kpi-card" onClick={() => navigate('/movies')}>
+            <div className="kpi-header-row">
+              <span className="kpi-label">Published Movies</span>
+              <IconMovies size={15} />
+            </div>
+            <div className="kpi-value">{kpis.publishedMovies ?? 0}</div>
+            <div className="kpi-sub">{kpis.draftMovies ?? 0} drafts pending</div>
+          </button>
+
+          <button type="button" className="card kpi-card" onClick={() => navigate('/movies')}>
+            <div className="kpi-header-row">
+              <span className="kpi-label">Video Variants</span>
+              <IconLayers size={15} />
+            </div>
+            <div className="kpi-value">{linkedQualityTotal}</div>
+            <div className="kpi-sub">{qualityBreakdown.length} quality tiers active</div>
+          </button>
+
+          <button type="button" className="card kpi-card" onClick={() => navigate('/ingestion')}>
+            <div className="kpi-header-row">
+              <span className="kpi-label">Unmatched Videos</span>
+              <IconTelegram size={15} />
+            </div>
+            <div className="kpi-value">{kpis.unmatchedAssets ?? 0}</div>
+            <div className="kpi-sub">Ready to link to movies</div>
+          </button>
+
+          <button type="button" className="card kpi-card" onClick={() => navigate('/deliveries')}>
+            <div className="kpi-header-row">
+              <span className="kpi-label">Deliveries</span>
+              <IconDeliveries size={15} />
+            </div>
+            <div className="kpi-value">{deliveriesSummary.delivered ?? 0}</div>
+            <div className="kpi-sub">
+              {deliveriesSummary.queued ?? 0} queued · {deliveriesSummary.failed ?? 0} failed
+            </div>
+          </button>
+
+          <button type="button" className="card kpi-card" onClick={() => navigate('/users')}>
+            <div className="kpi-header-row">
+              <span className="kpi-label">Users</span>
+              <IconUsers size={15} />
+            </div>
+            <div className="kpi-value">
+              {userStats.totalRegistered ?? 0}
+            </div>
+            <div className="kpi-sub">
+              {userStats.activeLast7Days ?? 0} active · {kpis.linkedChannels ?? 0} channels
+            </div>
+          </button>
+
+          <button type="button" className="card kpi-card" onClick={() => navigate('/notifications')}>
+            <div className="kpi-header-row">
+              <span className="kpi-label">Push Devices</span>
+              <IconBell size={15} />
+            </div>
+            <div className="kpi-value">{notifSummary.registeredTokens ?? kpis.pushReadyDevices ?? 0}</div>
+            <div className="kpi-sub">{notifSummary.optedInUsers ?? 0} opted-in users</div>
+          </button>
+
+          <button type="button" className="card kpi-card" onClick={() => navigate('/ads')}>
+            <div className="kpi-header-row">
+              <span className="kpi-label">Active Ads</span>
+              <IconAds size={15} />
+            </div>
+            <div className="kpi-value">{kpis.activeAds ?? 0}</div>
+            <div className="kpi-sub">{adPerf.ctrPercent ?? 0}% overall CTR · {engagement.totalViews ?? 0} views</div>
+          </button>
+        </section>
+      )}
 
       <div className="two-col">
         <section className="card">
-          <div className="topbar">
-            <h3>Popular Movies</h3>
+          <div className="panel-heading-row">
+            <h3 className="panel-title">
+              <IconLayers size={16} />
+              <span>Multi-Quality Coverage</span>
+            </h3>
+            <span className="pill info mono-num">{linkedQualityTotal} linked streams</span>
+          </div>
+          <p className="muted-copy" style={{ marginTop: 6 }}>
+            Distribution of Telegram video quality variants across your published catalogue.
+          </p>
+          {qualityBreakdown.length === 0 ? (
+            <p className="muted-copy" style={{ marginTop: 14 }}>
+              Attach 480p, 720p, 1080p, or 4K videos inside any movie editor to track coverage here.
+            </p>
+          ) : (
+            <div className="bar-list">
+              {qualityBreakdown.map((item) => (
+                <div key={item.label} className="bar-item">
+                  <div className="bar-meta">
+                    <QualityBadge label={item.label} compact />
+                    <span>{item.count} stream{item.count === 1 ? '' : 's'}</span>
+                  </div>
+                  <div className="bar-track">
+                    <div
+                      className={`bar-fill ${item.label === '4K' ? 'purple' : item.label === '720p' ? 'secondary' : ''}`}
+                      style={{ width: `${Math.round((item.count / maxQualityCount) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="card">
+          <div className="panel-heading-row">
+            <h3 className="panel-title">Popular Movies</h3>
             <span className="pill info">{topMovies.length} tracked</span>
           </div>
           {topMovies.length === 0 ? (
-            <p className="muted-copy" style={{ marginTop: 12 }}>No movie view telemetry recorded yet.</p>
+            <p className="muted-copy" style={{ marginTop: 14 }}>No movie view telemetry recorded yet.</p>
           ) : (
             <div className="bar-list">
-              {topMovies.map((m) => {
+              {topMovies.slice(0, 6).map((m) => {
                 const viewCount = m.views ?? m.unique24hViewers ?? 0;
                 return (
                   <div key={m.movieId} className="bar-item">
                     <div className="bar-meta">
                       <span>{m.title}</span>
                       <span>
-                        {viewCount} views · {m.downloads ?? 0} downloads
+                        {viewCount} views · {m.downloads ?? 0} dl
                       </span>
                     </div>
                     <div className="bar-track">
@@ -177,9 +278,16 @@ export default function OverviewPage() {
             </div>
           )}
         </section>
+      </div>
 
+      <div className="two-col">
         <section className="card">
-          <h3>Ad Performance &amp; Top Watch Genres</h3>
+          <div className="panel-heading-row">
+            <h3 className="panel-title">Ad Performance &amp; Top Genres</h3>
+            <button type="button" className="btn-secondary xsmall" onClick={() => navigate('/ads')}>
+              Manage Ads
+            </button>
+          </div>
           <div className="ad-summary-row">
             <div>
               <span className="kpi-label">Impressions</span>
@@ -194,11 +302,9 @@ export default function OverviewPage() {
               <strong>{adPerf.ctrPercent ?? 0}%</strong>
             </div>
           </div>
-          {topGenres.length === 0 ? (
-            <p className="muted-copy" style={{ marginTop: 12 }}>Genre watch metrics appear once viewers stream films.</p>
-          ) : (
+          {topGenres.length > 0 && (
             <div className="bar-list">
-              {topGenres.map((g) => (
+              {topGenres.slice(0, 5).map((g) => (
                 <div key={g.genre} className="bar-item">
                   <div className="bar-meta">
                     <span>{g.genre}</span>
@@ -206,7 +312,7 @@ export default function OverviewPage() {
                   </div>
                   <div className="bar-track">
                     <div
-                      className="bar-fill secondary"
+                      className="bar-fill green"
                       style={{ width: `${Math.round(((g.count || 0) / maxGenreCount) * 100)}%` }}
                     />
                   </div>
@@ -215,51 +321,15 @@ export default function OverviewPage() {
             </div>
           )}
         </section>
-      </div>
-
-      <div className="two-col">
-        <section className="card">
-          <div className="topbar">
-            <h3>Audience Genre Interests</h3>
-            <button type="button" className="btn-secondary small" onClick={() => navigate('/notifications')}>
-              Target in Push Studio
-            </button>
-          </div>
-          <p className="muted-copy" style={{ marginTop: 6 }}>
-            Used by the MovieOrbit recommendation engine to match new movies and personalized alerts.
-          </p>
-          {topInterests.length === 0 ? (
-            <p className="muted-copy" style={{ marginTop: 12 }}>
-              User preference genres will appear here as viewers personalize their My Preferences settings.
-            </p>
-          ) : (
-            <div className="bar-list">
-              {topInterests.map((item) => (
-                <div key={item.genre} className="bar-item">
-                  <div className="bar-meta">
-                    <span>{item.genre}</span>
-                    <span>{item.count} user(s)</span>
-                  </div>
-                  <div className="bar-track">
-                    <div
-                      className="bar-fill"
-                      style={{ width: `${Math.round(((item.count || 0) / maxInterestCount) * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
 
         <section className="card">
-          <div className="topbar" style={{ marginBottom: 12 }}>
-            <h3>System Health &amp; Quick Actions</h3>
+          <div className="panel-heading-row" style={{ marginBottom: 12 }}>
+            <h3 className="panel-title">System Readiness</h3>
             <div className="action-row">
-              <button type="button" className="btn-primary small" onClick={() => navigate('/notifications')}>
+              <button type="button" className="btn-secondary xsmall" onClick={() => navigate('/notifications')}>
                 Push Studio
               </button>
-              <button type="button" className="btn-secondary small" onClick={() => navigate('/deliveries')}>
+              <button type="button" className="btn-secondary xsmall" onClick={() => navigate('/deliveries')}>
                 Deliveries
               </button>
             </div>
@@ -272,15 +342,9 @@ export default function OverviewPage() {
               </span>
             </li>
             <li>
-              <span>Firebase Cloud Messaging (FCM)</span>
+              <span>Firebase Cloud Messaging</span>
               <span className={`pill ${integrations.fcmPush || integrations.fcmConfigured ? 'success' : 'warning'}`}>
-                {integrations.fcmPush || integrations.fcmConfigured ? 'Configured' : 'In-App Only'}
-              </span>
-            </li>
-            <li>
-              <span>Backend-Only Telegram MTProto</span>
-              <span className={`pill ${integrations.telegramMtprotoBackendOnly || integrations.telegramMtprotoConfigured ? 'success' : 'warning'}`}>
-                {integrations.telegramMtprotoBackendOnly || integrations.telegramMtprotoConfigured ? 'Configured' : 'Pending'}
+                {integrations.fcmPush || integrations.fcmConfigured ? 'Active' : 'In-App Only'}
               </span>
             </li>
             <li>
@@ -290,9 +354,15 @@ export default function OverviewPage() {
               </span>
             </li>
             <li>
-              <span>TMDB Metadata (Optional)</span>
+              <span>Telegram MTProto Delivery</span>
+              <span className={`pill ${integrations.telegramMtprotoBackendOnly || integrations.telegramMtprotoConfigured ? 'success' : 'warning'}`}>
+                {integrations.telegramMtprotoBackendOnly || integrations.telegramMtprotoConfigured ? 'Configured' : 'Pending'}
+              </span>
+            </li>
+            <li>
+              <span>TMDB Metadata Lookup</span>
               <span className={`pill ${integrations.tmdbMetadata || integrations.tmdbConfigured ? 'success' : 'warning'}`}>
-                {integrations.tmdbMetadata || integrations.tmdbConfigured ? 'Configured' : 'Manual Mode'}
+                {integrations.tmdbMetadata || integrations.tmdbConfigured ? 'Enabled' : 'Manual Mode'}
               </span>
             </li>
           </ul>
