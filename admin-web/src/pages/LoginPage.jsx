@@ -4,7 +4,7 @@ import { adminApi } from '../api/client.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function LoginPage() {
-  const { authStatus, readiness, completeLogin } = useAuth();
+  const { authStatus, readiness, login, claim } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -18,13 +18,11 @@ export default function LoginPage() {
     setBusy(true);
     setError('');
     try {
-      const payload = authStatus.claimRequired
-        ? { email: email.trim(), password, displayName: displayName.trim() }
-        : { email: email.trim(), password };
-      const res = authStatus.claimRequired
-        ? await adminApi.claimAdmin(payload)
-        : await adminApi.loginAdmin(payload);
-      completeLogin(res.accessToken, res.admin);
+      if (authStatus.claimRequired) {
+        await claim({ email: email.trim(), password, displayName: displayName.trim() });
+      } else {
+        await login({ email: email.trim(), password });
+      }
       navigate('/overview', { replace: true });
     } catch (err) {
       setError(err.message || 'Authentication failed.');

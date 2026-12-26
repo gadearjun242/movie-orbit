@@ -627,7 +627,7 @@ test('Movie stream proxy bounds open ranges to 2MB chunks and rejects >20MB Bot 
       })
     });
     const { asset } = await assetRes.json();
-    await store.createMovieAsset({
+    await store.createOrFindMovieAsset({
       ...asset,
       fileId: 'BAACAgLargeFileMockId',
       fileUniqueId: 'AgADLargeUnique'
