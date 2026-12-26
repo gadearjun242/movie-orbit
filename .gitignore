@@ -22,3 +22,5 @@ backend/node_modules/
 admin-web/node_modules/
 admin-web/dist/
 debug.keystore
+*.jks
+
